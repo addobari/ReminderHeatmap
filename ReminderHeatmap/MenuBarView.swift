@@ -41,19 +41,19 @@ struct MenuBarView: View {
                         .foregroundStyle(.secondary)
                 }
 
-                // Progress bar
+                // Progress bar — Capsule to match Home / Insights / System
                 GeometryReader { geo in
                     ZStack(alignment: .leading) {
-                        RoundedRectangle(cornerRadius: 3)
+                        Capsule()
                             .fill(HeatmapTheme.emptyColor(for: colorScheme))
-                        RoundedRectangle(cornerRadius: 3)
+                        Capsule()
                             .fill(manager.dailyGoalMet
                                 ? HeatmapTheme.accentGreen(for: colorScheme)
                                 : HeatmapTheme.accentWarm(for: colorScheme))
                             .frame(width: geo.size.width * manager.dailyGoalProgress)
                     }
                 }
-                .frame(height: 6)
+                .frame(height: 4)
             }
 
             // Stats
@@ -61,6 +61,27 @@ struct MenuBarView: View {
                 menuStat(label: "This Week", value: "\(manager.weekCount)")
                 if manager.streakFreezeUsedToday {
                     menuStat(label: "Freeze", value: "❄️")
+                }
+            }
+
+            // Quick complete: today's open habits — tap to mark done from the menu bar
+            if !openHabitsToday.isEmpty {
+                Divider()
+                VStack(alignment: .leading, spacing: 0) {
+                    Text("OPEN TODAY")
+                        .font(.system(size: 9, weight: .semibold))
+                        .tracking(0.8)
+                        .foregroundStyle(.tertiary)
+                        .padding(.bottom, 4)
+                    ForEach(openHabitsToday.prefix(4)) { habit in
+                        MenuBarHabitRow(habit: habit, manager: manager)
+                    }
+                    if openHabitsToday.count > 4 {
+                        Text("+\(openHabitsToday.count - 4) more in app")
+                            .font(.system(size: 9))
+                            .foregroundStyle(.quaternary)
+                            .padding(.top, 2)
+                    }
                 }
             }
 
@@ -114,7 +135,7 @@ struct MenuBarView: View {
             }
         }
         .padding(12)
-        .frame(width: 220)
+        .frame(width: 260)
     }
 
     private func menuStat(label: String, value: String) -> some View {
@@ -126,6 +147,81 @@ struct MenuBarView: View {
                 .foregroundStyle(.secondary)
         }
         .frame(maxWidth: .infinity)
+    }
+
+    /// Today's recurring habits that haven't been completed yet — drives the
+    /// "OPEN TODAY" quick-complete list in the menu bar.
+    private var openHabitsToday: [TrackerSummary] {
+        let completedTitles = Set(manager.currentDayReminders.map(\.title))
+        return manager.trackerSummaries.filter { summary in
+            // Not done today
+            let todayDone = summary.days.last?.count ?? 0
+            guard todayDone == 0 else { return false }
+            // Active in the last 14 days OR has any history at all
+            let recent14 = summary.days.suffix(14).reduce(0) { $0 + $1.count }
+            return (recent14 >= 1 || summary.totalCount >= 1)
+                && !completedTitles.contains(summary.reminderTitle)
+        }
+    }
+}
+
+// MARK: - Menu Bar Habit Row (tappable)
+
+private struct MenuBarHabitRow: View {
+    let habit: TrackerSummary
+    let manager: ReminderManager
+
+    @State private var isHovered = false
+    @State private var isCompleting = false
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        let green = HeatmapTheme.accentGreen(for: colorScheme)
+        Button {
+            guard !isCompleting else { return }
+            isCompleting = true
+            Task {
+                await manager.completeReminder(
+                    title: habit.reminderTitle,
+                    calendarIdentifier: habit.calendarIdentifier
+                )
+                isCompleting = false
+            }
+        } label: {
+            HStack(spacing: 8) {
+                ZStack {
+                    Image(systemName: "circle")
+                        .font(.system(size: 12))
+                        .foregroundStyle(isHovered ? green.opacity(0.9) : .secondary.opacity(0.55))
+                    if isHovered {
+                        Image(systemName: "checkmark")
+                            .font(.system(size: 7, weight: .bold))
+                            .foregroundStyle(green)
+                    }
+                }
+                .frame(width: 12, height: 12)
+                Text(habit.reminderTitle)
+                    .font(.system(size: 11))
+                    .lineLimit(1)
+                    .foregroundStyle(.primary)
+                Spacer(minLength: 0)
+            }
+            .padding(.vertical, 4)
+            .padding(.horizontal, 6)
+            .contentShape(Rectangle())
+            .background(
+                isHovered
+                    ? Color.primary.opacity(colorScheme == .dark ? 0.08 : 0.05)
+                    : Color.clear,
+                in: RoundedRectangle(cornerRadius: 5)
+            )
+            .opacity(isCompleting ? 0.4 : 1.0)
+        }
+        .buttonStyle(.plain)
+        .disabled(isCompleting)
+        .onHover { hovering in
+            withAnimation(.easeOut(duration: 0.1)) { isHovered = hovering }
+        }
     }
 }
 

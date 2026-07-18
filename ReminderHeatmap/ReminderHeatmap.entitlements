@@ -4,5 +4,17 @@
 <dict>
 	<key>com.apple.security.personal-information.calendars</key>
 	<true/>
+	<!--
+	iCloud Key-Value Storage capability is required for CloudKVSync to
+	actually sync. Personal/free developer teams cannot use iCloud, so
+	this key stays commented out until the project is signed under a
+	paid Apple Developer Program account. To enable, uncomment:
+
+	<key>com.apple.developer.ubiquity-kvstore-identifier</key>
+	<string>$(TeamIdentifierPrefix)$(CFBundleIdentifier)</string>
+
+	The Settings → SYNC toggle is hidden when the entitlement is missing,
+	so users never see a switch that wouldn't work.
+	-->
 </dict>
 </plist>

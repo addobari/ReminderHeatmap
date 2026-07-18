@@ -40,7 +40,7 @@ struct HeatmapTimelineProvider: TimelineProvider {
 
     private func makeEntry() async -> HeatmapEntry {
         let status = EKEventStore.authorizationStatus(for: .reminder)
-        guard status == .fullAccess || status == .authorized else {
+        guard status == .fullAccess else {
             return HeatmapEntry(date: .now, days: [], weekCount: 0, isAuthorized: false)
         }
 

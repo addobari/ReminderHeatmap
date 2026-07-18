@@ -142,7 +142,7 @@ struct ListHeatmapView: View {
             listGrid(heatmapDays: heatmapDays)
         }
         .padding(14)
-        .background(HeatmapTheme.cardBackground(for: colorScheme), in: RoundedRectangle(cornerRadius: 12))
+        .background(HeatmapTheme.cardBackground(for: colorScheme), in: RoundedRectangle(cornerRadius: HeatmapTheme.cardRadius))
     }
 
     private func miniStat(label: String, value: String) -> some View {
@@ -163,7 +163,12 @@ struct ListHeatmapView: View {
 
         let sorted = heatmapDays.sorted { $0.date < $1.date }
         guard let firstDate = sorted.first?.date else {
-            return AnyView(Text("No data").font(.caption).foregroundStyle(.tertiary))
+            return AnyView(
+                Text("No completions yet")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.tertiary)
+                    .frame(maxWidth: .infinity, minHeight: 60)
+            )
         }
 
         let firstWeekday = calendar.component(.weekday, from: firstDate)

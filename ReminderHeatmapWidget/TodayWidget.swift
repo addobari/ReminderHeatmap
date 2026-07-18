@@ -31,7 +31,7 @@ struct TodayTimelineProvider: TimelineProvider {
 
     private func makeEntry() async -> TodayEntry {
         let status = EKEventStore.authorizationStatus(for: .reminder)
-        guard status == .fullAccess || status == .authorized else {
+        guard status == .fullAccess else {
             return TodayEntry(date: .now, todayCount: 0, dailyAverage: 0, isAuthorized: false)
         }
 

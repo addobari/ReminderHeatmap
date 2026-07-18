@@ -14,6 +14,15 @@ struct CompletedReminder: Codable, Identifiable, Hashable {
     var reminderIdentifier: String = ""
     /// EKCalendar identifier the reminder belongs to.
     var calendarIdentifier: String = ""
+
+    /// `id` is intentionally a fresh per-instance UUID and not persisted —
+    /// stable identity across encode/decode would require keying off the
+    /// reminderIdentifier, which can be empty before sync. Excluding it
+    /// from CodingKeys silences the Codable synthesis warning.
+    private enum CodingKeys: String, CodingKey {
+        case title, listName, listColorIndex, completionTime,
+             reminderIdentifier, calendarIdentifier
+    }
 }
 
 struct HeatmapDay: Codable, Identifiable, Hashable {
@@ -269,7 +278,6 @@ actor HeatmapData {
     func fetchWidgetData(last n: Int = 90) async -> WidgetData {
         let days = await fetchDays(last: n)
         let hasPermission = EKEventStore.authorizationStatus(for: .reminder) == .fullAccess
-            || EKEventStore.authorizationStatus(for: .reminder) == .authorized
         let isError = days.isEmpty && !hasPermission
         let calendar = Calendar.current
         let today = calendar.startOfDay(for: Date())
@@ -660,6 +668,42 @@ actor HeatmapData {
                 endDate: event.endDate,
                 isAllDay: event.isAllDay
             )
+        }
+    }
+
+    // MARK: - App Intents helper
+
+    /// Find the first active reminder whose title case-insensitively matches
+    /// the given query and mark it complete. Used by `LogCompletionIntent`.
+    /// Returns `true` when a match was found and saved.
+    func completeReminder(matchingTitle query: String) async -> Bool {
+        // Ensure access; this is a no-op if already granted.
+        let granted = (try? await store.requestFullAccessToReminders()) ?? false
+        guard granted else { return false }
+
+        let predicate = store.predicateForIncompleteReminders(
+            withDueDateStarting: nil,
+            ending: nil,
+            calendars: nil
+        )
+
+        let reminders: [EKReminder] = await withCheckedContinuation { cont in
+            store.fetchReminders(matching: predicate) { result in
+                cont.resume(returning: result ?? [])
+            }
+        }
+
+        let normalized = query.lowercased()
+        guard let match = reminders.first(where: { ($0.title ?? "").lowercased() == normalized }) else {
+            return false
+        }
+
+        match.isCompleted = true
+        do {
+            try store.save(match, commit: true)
+            return true
+        } catch {
+            return false
         }
     }
 }

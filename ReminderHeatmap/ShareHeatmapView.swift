@@ -9,15 +9,32 @@ struct ShareHeatmapView: View {
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
-        Button {
-            shareHeatmap()
+        Menu {
+            Button {
+                shareHeatmap()
+            } label: {
+                Label("Share…", systemImage: "square.and.arrow.up")
+            }
+            Button {
+                copyHeatmapToPasteboard()
+            } label: {
+                Label("Copy as Image", systemImage: "doc.on.doc")
+            }
+            .keyboardShortcut("c", modifiers: [.command, .shift])
         } label: {
             Label("Share Heatmap", systemImage: "square.and.arrow.up")
         }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help("Share or copy your heatmap")
+        .accessibilityLabel("Share heatmap")
     }
 
+    // MARK: - Rendering
+
     @MainActor
-    private func shareHeatmap() {
+    private func renderHeatmapImage() -> NSImage? {
         let totalCompletions = yearDays.reduce(0) { $0 + $1.count }
         let shareView = HeatmapShareImage(
             yearDays: yearDays,
@@ -28,25 +45,43 @@ struct ShareHeatmapView: View {
         let renderer = ImageRenderer(content: shareView)
         renderer.scale = 2.0
 
-        guard let cgImage = renderer.cgImage else { return }
+        guard let cgImage = renderer.cgImage else { return nil }
 
-        let nsImage = NSImage(cgImage: cgImage, size: NSSize(
+        return NSImage(cgImage: cgImage, size: NSSize(
             width: cgImage.width / 2,
             height: cgImage.height / 2
         ))
+    }
+
+    // MARK: - Actions
+
+    @MainActor
+    private func shareHeatmap() {
+        guard let nsImage = renderHeatmapImage() else { return }
 
         guard let button = NSApp.keyWindow?.contentView?.hitTest(
             NSApp.keyWindow?.mouseLocationOutsideOfEventStream ?? .zero
         ) else {
             // Fallback: use pasteboard
-            let pasteboard = NSPasteboard.general
-            pasteboard.clearContents()
-            pasteboard.writeObjects([nsImage])
+            writeToPasteboard(nsImage)
             return
         }
 
         let picker = NSSharingServicePicker(items: [nsImage])
         picker.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+    }
+
+    @MainActor
+    private func copyHeatmapToPasteboard() {
+        guard let nsImage = renderHeatmapImage() else { return }
+        writeToPasteboard(nsImage)
+    }
+
+    @MainActor
+    private func writeToPasteboard(_ image: NSImage) {
+        let pasteboard = NSPasteboard.general
+        pasteboard.clearContents()
+        pasteboard.writeObjects([image])
     }
 }
 

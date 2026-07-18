@@ -117,11 +117,47 @@ enum HeatmapTheme {
             : Color(red: 0.82, green: 0.52, blue: 0.10)   // deep amber
     }
 
+    // MARK: Danger accent (overdue / at-risk / denied)
+
+    /// Used for overdue, denied-permission, or hard-warning states.
+    /// Distinct from `accentWarm` (which is used for streaks / energy).
+    static func accentDanger(for scheme: ColorScheme) -> Color {
+        scheme == .dark
+            ? Color(red: 1.0,  green: 0.45, blue: 0.42)
+            : Color(red: 0.78, green: 0.25, blue: 0.22)
+    }
+
+    // MARK: Layout tokens
+
+    /// Horizontal padding for tab pages (Home, Trackers, Insights, System).
+    static let pageHorizontalPadding: CGFloat = 20
+    /// Top padding to clear the toolbar / title area on tab pages.
+    static let pageTopPadding: CGFloat = 76
+    /// Standard card corner radius across the app.
+    static let cardRadius: CGFloat = 12
+    /// Standard internal padding inside a card.
+    static let cardPadding: CGFloat = 14
+    /// Vertical gap between sibling cards inside a section.
+    static let cardGap: CGFloat = 10
+    /// Vertical gap between distinct sections on a page.
+    static let sectionGap: CGFloat = 24
+
     // MARK: Typography
 
     static let statNumber: Font = .system(size: 28, weight: .bold, design: .rounded)
     static let statLabel: Font = .system(size: 11, weight: .medium)
     static let sectionTitle: Font = .system(size: 11, weight: .semibold)
+
+    /// Serif identity headline used at the top of every tab page.
+    static let pageHeaderFont: Font = .system(size: 30, weight: .regular, design: .serif)
+    /// Smaller serif headline used at the top of sheets (e.g. Settings).
+    static let sheetHeaderFont: Font = .system(size: 26, weight: .regular, design: .serif)
+    /// Section label sitting above a group of cards (PAGE level eyebrow).
+    static let sectionLabelFont: Font = .system(size: 11, weight: .semibold)
+    static let sectionLabelTracking: CGFloat = 1.0
+    /// Eyebrow used inside a single card (e.g. "TODAY" inside the Today card).
+    static let cardEyebrowFont: Font = .system(size: 11, weight: .semibold)
+    static let cardEyebrowTracking: CGFloat = 0.8
 
     // MARK: Greeting
 

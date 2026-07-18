@@ -134,7 +134,7 @@ struct NewReminderView: View {
                     if let errorMessage {
                         Text(errorMessage)
                             .font(.caption)
-                            .foregroundStyle(.red)
+                            .foregroundStyle(HeatmapTheme.accentDanger(for: colorScheme))
                     }
                 }
                 .padding(.horizontal, 22)

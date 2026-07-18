@@ -68,6 +68,9 @@ struct DayDetailView: View {
                             }
                             .buttonStyle(.plain)
                             .disabled(!canGoPrev)
+                            .keyboardShortcut(.leftArrow, modifiers: .command)
+                            .help("Previous day (⌘←)")
+                            .accessibilityLabel("Previous day")
 
                             Button {
                                 if let idx = currentIndex, idx < sortedDays.count - 1 {
@@ -84,6 +87,9 @@ struct DayDetailView: View {
                             }
                             .buttonStyle(.plain)
                             .disabled(!canGoNext)
+                            .keyboardShortcut(.rightArrow, modifiers: .command)
+                            .help("Next day (⌘→)")
+                            .accessibilityLabel("Next day")
                         }
                     }
 
@@ -93,6 +99,7 @@ struct DayDetailView: View {
                             .foregroundStyle(.secondary)
                     }
                     .buttonStyle(.plain)
+                    .accessibilityLabel("Close")
                 }
 
                 if day.reminders.isEmpty {
@@ -138,7 +145,7 @@ struct DayDetailView: View {
                             }
                         }
                         .padding()
-                        .background(HeatmapTheme.cardBackground(for: colorScheme), in: RoundedRectangle(cornerRadius: 12))
+                        .background(HeatmapTheme.cardBackground(for: colorScheme), in: RoundedRectangle(cornerRadius: HeatmapTheme.cardRadius))
                     }
                 }
             }

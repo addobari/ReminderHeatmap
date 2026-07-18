@@ -6,6 +6,7 @@ struct TrackersView: View {
     var manager: ReminderManager? = nil
 
     @AppStorage("trackerSortMode") private var trackerSortModeRaw: String = TrackerSortMode.count.rawValue
+    @AppStorage("pinnedTrackerIDs") private var pinnedTrackerIDsCSV: String = ""
     @Environment(\.colorScheme) private var colorScheme
     @State private var editingReminder: ReminderManager.EditableReminder?
     @State private var deleteConfirmation: ReminderManager.EditableReminder?
@@ -14,8 +15,30 @@ struct TrackersView: View {
         TrackerSortMode(rawValue: trackerSortModeRaw) ?? .count
     }
 
+    private var pinnedSet: Set<String> {
+        Set(pinnedTrackerIDsCSV.split(separator: ",").map(String.init).filter { !$0.isEmpty })
+    }
+
+    /// Pinned trackers always come first (preserving their relative sortMode
+    /// order); everything else follows in sortMode order. Toggling a pin
+    /// re-renders via the @AppStorage write.
     private var sortedSummaries: [TrackerSummary] {
-        summaries.sorted(by: sortMode)
+        let base = summaries.sorted(by: sortMode)
+        let pins = pinnedSet
+        guard !pins.isEmpty else { return base }
+        let pinned = base.filter { pins.contains($0.id) }
+        let rest = base.filter { !pins.contains($0.id) }
+        return pinned + rest
+    }
+
+    private func togglePin(for summary: TrackerSummary) {
+        var current = pinnedSet
+        if current.contains(summary.id) {
+            current.remove(summary.id)
+        } else {
+            current.insert(summary.id)
+        }
+        pinnedTrackerIDsCSV = current.sorted().joined(separator: ",")
     }
 
     private var dormantTrackers: [DormantTracker] {
@@ -32,27 +55,68 @@ struct TrackersView: View {
 
     var body: some View {
         if summaries.isEmpty {
-            VStack(spacing: 12) {
-                Image(systemName: "repeat")
-                    .font(.largeTitle)
-                    .foregroundStyle(.secondary)
-                Text("No recurring reminders found")
-                    .font(.headline)
-                    .foregroundStyle(.secondary)
-                Text("Set a reminder to repeat daily to track it here.")
-                    .font(.callout)
-                    .foregroundStyle(.tertiary)
+            ScrollView {
+                VStack(spacing: 0) {
+                    pageHeader
+                        .padding(.horizontal, HeatmapTheme.pageHorizontalPadding)
+                        .padding(.bottom, 18)
+
+                    HStack(alignment: .top, spacing: 12) {
+                        Image(systemName: "repeat")
+                            .font(.system(size: 16))
+                            .foregroundStyle(HeatmapTheme.accentGreen(for: colorScheme).opacity(0.7))
+                            .padding(.top, 2)
+                            .accessibilityHidden(true)
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("No recurring reminders yet")
+                                .font(.system(size: 13, weight: .medium))
+                            Text("Set a reminder to repeat daily in Apple Reminders and it'll show up here.")
+                                .font(.system(size: 12))
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                            Button {
+                                ReminderManager.openInRemindersApp()
+                            } label: {
+                                Text("Open Reminders")
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundStyle(.primary.opacity(0.85))
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 5)
+                                    .background(
+                                        HeatmapTheme.emptyColor(for: colorScheme),
+                                        in: RoundedRectangle(cornerRadius: 8)
+                                    )
+                            }
+                            .buttonStyle(.plain)
+                            .padding(.top, 4)
+                        }
+                        Spacer(minLength: 0)
+                    }
+                    .padding(HeatmapTheme.cardPadding)
+                    .background(
+                        HeatmapTheme.cardBackground(for: colorScheme),
+                        in: RoundedRectangle(cornerRadius: HeatmapTheme.cardRadius)
+                    )
+                    .padding(.horizontal, HeatmapTheme.pageHorizontalPadding)
+                }
+                .padding(.top, HeatmapTheme.pageTopPadding)
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
             ScrollView {
-                VStack(spacing: 16) {
-                    sortHeader
-                    dormantNudgesSection
-                    ForEach(sortedSummaries) { summary in
-                        TrackerCard(
-                            summary: summary,
-                            linkedGoals: linkedGoals(for: summary),
+                VStack(spacing: 0) {
+                    pageHeader
+                        .padding(.horizontal, HeatmapTheme.pageHorizontalPadding)
+                        .padding(.bottom, 18)
+
+                    VStack(spacing: 16) {
+                        sortHeader
+                        dormantNudgesSection
+                        ForEach(sortedSummaries) { summary in
+                            TrackerCard(
+                                summary: summary,
+                                linkedGoals: linkedGoals(for: summary),
+                                isPinned: pinnedSet.contains(summary.id),
+                                onTogglePin: { togglePin(for: summary) },
                             onMarkTodayDone: manager.map { mgr -> () -> Void in
                                 {
                                     Task {
@@ -89,8 +153,11 @@ struct TrackersView: View {
                             }
                         )
                     }
+                    }
+                    .padding(.horizontal, HeatmapTheme.pageHorizontalPadding)
+                    .padding(.bottom, 18)
                 }
-                .padding()
+                .padding(.top, HeatmapTheme.pageTopPadding)
             }
             .sheet(item: $editingReminder) { editing in
                 if let mgr = manager {
@@ -110,6 +177,38 @@ struct TrackersView: View {
                 )
             }
         }
+    }
+
+    // MARK: - Page header (sentence hero, matches Home)
+
+    private var pageHeader: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(trackersHeroSentence)
+                .font(HeatmapTheme.pageHeaderFont)
+                .foregroundStyle(.primary)
+                .lineLimit(2)
+                .minimumScaleFactor(0.7)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityLabel(trackersHeroSentence)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    /// One-line interpretation of the tracker collection. Honors the silence
+    /// rule when there's nothing meaningful to say.
+    private var trackersHeroSentence: String {
+        let total = summaries.count
+        let active = summaries.filter { $0.totalCount > 0 }.count
+        let dormant = dormantTrackers.count
+
+        if total == 0 { return "No recurring habits yet." }
+        if active == 0 { return total == 1 ? "One habit on pause." : "\(total) habits on pause." }
+        if dormant > 0 {
+            let activePart = active == 1 ? "1 active habit" : "\(active) active habits"
+            let dormantPart = dormant == 1 ? "1 has gone quiet" : "\(dormant) have gone quiet"
+            return "\(activePart), \(dormantPart)."
+        }
+        return active == 1 ? "One habit running." : "\(active) habits running."
     }
 
     // MARK: - Sort header
@@ -182,7 +281,7 @@ struct TrackersView: View {
                         bullets: [
                             NarrativeBullet(
                                 icon: "clock.arrow.circlepath",
-                                iconColor: .orange,
+                                iconColor: HeatmapTheme.accentWarm(for: colorScheme),
                                 text: "You built \(dormant.priorActiveDays) days of momentum here"
                             ),
                             NarrativeBullet(
@@ -204,6 +303,8 @@ struct TrackersView: View {
 private struct TrackerCard: View {
     let summary: TrackerSummary
     var linkedGoals: [Milestone] = []
+    var isPinned: Bool = false
+    var onTogglePin: (() -> Void)? = nil
     var onMarkTodayDone: (() -> Void)? = nil
     var onEdit: (() -> Void)? = nil
     var onDelete: (() -> Void)? = nil
@@ -225,12 +326,6 @@ private struct TrackerCard: View {
     private var rate: Double {
         guard expectedSessions > 0 else { return 0 }
         return Double(summary.totalCount) / expectedSessions
-    }
-
-    private var rateColor: Color {
-        if rate >= 0.85 { return HeatmapTheme.accentGreen(for: colorScheme) }
-        if rate >= 0.5  { return HeatmapTheme.accentWarm(for: colorScheme) }
-        return .secondary
     }
 
     private func cellColor(for count: Int) -> Color {
@@ -257,7 +352,8 @@ private struct TrackerCard: View {
             HStack(alignment: .top, spacing: 18) {
                 TrackerHeatmapGrid(
                     days: summary.days,
-                    selectedDay: $selectedDay
+                    selectedDay: $selectedDay,
+                    onCompleteToday: doneToday ? nil : onMarkTodayDone
                 )
                 .layoutPriority(0)
 
@@ -282,7 +378,7 @@ private struct TrackerCard: View {
             }
         }
         .padding(14)
-        .background(HeatmapTheme.cardBackground(for: colorScheme), in: RoundedRectangle(cornerRadius: 12))
+        .background(HeatmapTheme.cardBackground(for: colorScheme), in: RoundedRectangle(cornerRadius: HeatmapTheme.cardRadius))
         .onAppear {
             target = TrackerTargetsStore.target(for: summary.id)
         }
@@ -293,10 +389,17 @@ private struct TrackerCard: View {
             if let onMarkTodayDone, !doneToday {
                 Button("Mark today done", action: onMarkTodayDone)
             }
+            if let onTogglePin {
+                Button(isPinned ? "Unpin from top" : "Pin to top", action: onTogglePin)
+            }
             if let onEdit {
                 Button("Edit reminder…", action: onEdit)
             }
-            if onEdit != nil || onDelete != nil { Divider() }
+            Divider()
+            Button("Open in Reminders") {
+                ReminderManager.openInRemindersApp()
+            }
+            if onDelete != nil { Divider() }
             if let onDelete {
                 Button("Delete reminder…", role: .destructive, action: onDelete)
             }
@@ -313,6 +416,13 @@ private struct TrackerCard: View {
             Text(summary.reminderTitle)
                 .font(.system(size: 14, weight: .semibold))
                 .lineLimit(1)
+            if isPinned {
+                Image(systemName: "pin.fill")
+                    .font(.system(size: 9))
+                    .foregroundStyle(HeatmapTheme.accentGreen(for: colorScheme).opacity(0.85))
+                    .help("Pinned to top")
+                    .accessibilityLabel("Pinned to top")
+            }
             Text(summary.calendarTitle)
                 .font(.system(size: 11))
                 .foregroundStyle(.tertiary)
@@ -346,59 +456,55 @@ private struct TrackerCard: View {
         let activeDays = summary.days.filter { $0.count > 0 }.count
         let streak = computeStreak(summary.days)
         let pattern = patternGap(summary.days)
-        let hasTarget = target != .unset
 
         return VStack(alignment: .leading, spacing: 10) {
-            // Big number — rate % when target is set, else session count.
-            if hasTarget {
-                HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    Text("\(Int((rate * 100).rounded()))%")
-                        .font(.system(size: 26, weight: .bold, design: .rounded).monospacedDigit())
-                        .foregroundStyle(rateColor)
-                    Text("of target")
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
-                }
-                Text("\(summary.totalCount) of \(Int(expectedSessions.rounded())) expected")
-                    .font(.system(size: 10))
+            // Single interpretive sentence — replaces the old big-number + meta-rows dashboard.
+            Text(statusSentence(activeDays: activeDays, streak: streak))
+                .font(.system(size: 14, weight: .medium))
+                .foregroundStyle(.primary)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityLabel(statusSentence(activeDays: activeDays, streak: streak))
+
+            // Optional pattern observation — quiet, editorial.
+            if let pattern {
+                Text(pattern)
+                    .font(.system(size: 11))
                     .foregroundStyle(.tertiary)
-                    .padding(.top, -8)
-            } else {
-                HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    Text("\(summary.totalCount)")
-                        .font(.system(size: 26, weight: .bold, design: .rounded).monospacedDigit())
-                        .foregroundStyle(summary.totalCount > 0
-                                         ? HeatmapTheme.accentGreen(for: colorScheme)
-                                         : .secondary)
-                    Text(summary.totalCount == 1 ? "session" : "sessions")
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
-                }
-                Text("in last 30 days")
-                    .font(.system(size: 10))
-                    .foregroundStyle(.tertiary)
-                    .padding(.top, -8)
+                    .accessibilityLabel("Pattern: \(pattern)")
             }
 
-            // Meta rows
-            VStack(spacing: 5) {
-                metaRow(label: "Active",
-                        value: "\(activeDays)/\(summary.days.count) days",
-                        valueColor: nil)
-                metaRow(label: "Streak",
-                        value: streak > 0 ? "\(streak)d ✓" : "—",
-                        valueColor: streak > 0 ? HeatmapTheme.accentGreen(for: colorScheme) : nil)
-                if let pattern {
-                    metaRow(label: "Pattern",
-                            value: pattern,
-                            valueColor: HeatmapTheme.accentWarm(for: colorScheme))
-                }
-            }
+            Spacer(minLength: 0)
 
-            // Target CTA
+            // Target CTA stays — gives the user a way to set frequency expectations.
             targetCTA
-                .padding(.top, 4)
         }
+    }
+
+    /// One-sentence interpretation of how this tracker is doing. Honors the
+    /// "interpret, don't list" rule and routes through state-based language
+    /// (Strong / Steady / On pace / Light / Slow / Quiet) instead of raw stats.
+    private func statusSentence(activeDays: Int, streak: Int) -> String {
+        let hasTarget = target != .unset
+        let windowDays = summary.days.count
+        let streakSuffix = streak >= 3 ? " · \(streak)-day streak." : ""
+
+        if hasTarget {
+            if rate >= 0.85 { return "Strong — \(activeDays) of last \(windowDays) days.\(streakSuffix)" }
+            if rate >= 0.5  { return "On pace — \(activeDays) of last \(windowDays) days.\(streakSuffix)" }
+            if rate >= 0.25 { return "Slow pace — \(activeDays) of last \(windowDays) days." }
+            return activeDays == 0
+                ? "Quiet — no sessions in the last \(windowDays) days."
+                : "Quiet — only \(activeDays) of last \(windowDays) days."
+        }
+
+        // No target set — fall back to absolute density.
+        if activeDays == 0 {
+            return windowDays >= 14 ? "No sessions yet." : "Just getting started."
+        }
+        if activeDays >= 20 { return "Strong — \(activeDays) of last \(windowDays) days.\(streakSuffix)" }
+        if activeDays >= 12 { return "Steady — \(activeDays) of last \(windowDays) days.\(streakSuffix)" }
+        if activeDays >= 5  { return "Light — \(activeDays) of last \(windowDays) days." }
+        return "Quiet — \(activeDays) of last \(windowDays) days."
     }
 
     @ViewBuilder
@@ -500,21 +606,6 @@ private struct TrackerCard: View {
     private func applyTarget(_ new: TrackerTarget) {
         target = new
         TrackerTargetsStore.set(new, for: summary.id)
-    }
-
-    private func metaRow(label: String, value: String, valueColor: Color?) -> some View {
-        HStack(spacing: 6) {
-            Text(label)
-                .font(.system(size: 10, weight: .medium))
-                .foregroundStyle(.secondary)
-                .frame(width: 50, alignment: .leading)
-            Text(value)
-                .font(.system(size: 11, weight: .medium, design: .rounded).monospacedDigit())
-                .foregroundStyle(valueColor ?? .primary)
-                .lineLimit(1)
-                .truncationMode(.tail)
-            Spacer(minLength: 0)
-        }
     }
 
     private var warningMessage: String? {
@@ -623,7 +714,12 @@ private struct TrackerCard: View {
 private struct TrackerHeatmapGrid: View {
     let days: [TrackerDay]
     @Binding var selectedDay: TrackerDay?
+    /// When set, the today cell becomes a tap-to-complete target with a
+    /// hover-preview check. nil disables the action (e.g., when already done).
+    var onCompleteToday: (() -> Void)? = nil
+
     @Environment(\.colorScheme) private var colorScheme
+    @State private var isHoveringToday: Bool = false
 
     private let rows = 7
     private let cellSize: CGFloat = 14
@@ -732,24 +828,45 @@ private struct TrackerHeatmapGrid: View {
                                 if let day = info.columns[col][row] {
                                     let isSelected = selectedDay?.date == day.date
                                     let isToday = Calendar.current.isDateInToday(day.date)
-                                    RoundedRectangle(cornerRadius: 2)
+                                    let canCompleteToday = isToday && onCompleteToday != nil
+
+                                    RoundedRectangle(cornerRadius: 3, style: .continuous)
                                         .fill(HeatmapTheme.cellColor(for: day.count, scheme: colorScheme))
                                         .frame(width: cellSize, height: cellSize)
                                         .overlay {
+                                            if canCompleteToday && isHoveringToday {
+                                                // Hover preview: faint check on today cell so user knows tap completes it
+                                                RoundedRectangle(cornerRadius: 3, style: .continuous)
+                                                    .fill(HeatmapTheme.accentGreen(for: colorScheme).opacity(0.18))
+                                                Image(systemName: "checkmark")
+                                                    .font(.system(size: 8, weight: .bold))
+                                                    .foregroundStyle(HeatmapTheme.accentGreen(for: colorScheme))
+                                            }
                                             if isSelected {
-                                                RoundedRectangle(cornerRadius: 2)
+                                                RoundedRectangle(cornerRadius: 3, style: .continuous)
                                                     .strokeBorder(.primary.opacity(0.6), lineWidth: 1.5)
                                             } else if isToday {
-                                                RoundedRectangle(cornerRadius: 2)
+                                                RoundedRectangle(cornerRadius: 3, style: .continuous)
                                                     .strokeBorder(
                                                         HeatmapTheme.accentGreen(for: colorScheme),
                                                         lineWidth: 1.5
                                                     )
                                             }
                                         }
+                                        .help(canCompleteToday ? "Tap to mark today done" : "")
+                                        .onHover { hovering in
+                                            guard canCompleteToday else { return }
+                                            withAnimation(.easeOut(duration: 0.12)) {
+                                                isHoveringToday = hovering
+                                            }
+                                        }
                                         .onTapGesture {
-                                            withAnimation(.easeInOut(duration: 0.15)) {
-                                                selectedDay = isSelected ? nil : day
+                                            if canCompleteToday {
+                                                onCompleteToday?()
+                                            } else {
+                                                withAnimation(.easeInOut(duration: 0.15)) {
+                                                    selectedDay = isSelected ? nil : day
+                                                }
                                             }
                                         }
                                 } else {

@@ -79,22 +79,40 @@ struct MilestoneCard: View {
                 .frame(height: 3)
             }
 
+            // Next step (active milestones only) — one concrete move surfaced
+            // quietly under the timeline.
+            if !milestone.isExpired,
+               let step = milestone.nextStep,
+               !step.isEmpty {
+                HStack(alignment: .top, spacing: 6) {
+                    Image(systemName: "arrow.right")
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundStyle(HeatmapTheme.accentGreen(for: colorScheme).opacity(0.85))
+                        .padding(.top, 2)
+                        .accessibilityHidden(true)
+                    Text(step)
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0)
+                }
+                .accessibilityElement(children: .combine)
+                .accessibilityLabel("Next step: \(step)")
+            }
+
             // Linked reminders with consistency
             if !milestone.linkedReminders.isEmpty {
                 linkedRemindersSection
 
-                // Accumulated effort
-                if let effort, effort.totalSessions > 0 {
-                    HStack(spacing: 12) {
-                        effortStat(value: "\(effort.totalSessions)", label: "sessions")
-                        effortStat(value: "\(effort.activeDays)/\(effort.totalDays)d", label: "active")
-                        effortStat(value: "\(Int(effort.consistencyRate * 100))%", label: "consistency")
-                    }
-                }
-
-                // Projection
-                if !milestone.isExpired {
-                    projectionLine
+                // One calm sentence that interprets effort + projection.
+                // Replaces the old session/active/consistency triplet so the
+                // card answers "am I on pace?" instead of listing stats.
+                if !milestone.isExpired, let sentence = goalStatusSentence {
+                    Text(sentence)
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityLabel(sentence)
                 }
             }
 
@@ -152,22 +170,12 @@ struct MilestoneCard: View {
                         .font(.system(size: 12, weight: .medium))
                         .lineLimit(1)
                     Spacer()
-                    Text("\(activeDays)/\(totalDays)d")
-                        .font(.system(size: 10, weight: .medium, design: .rounded).monospacedDigit())
-                        .foregroundStyle(.tertiary)
                     consistencyBar(active: activeDays, total: totalDays)
                 }
+                .help("\(activeDays) active days of the last \(totalDays)")
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("\(linked.reminderTitle), \(activeDays) of \(totalDays) days active")
             }
-        }
-    }
-
-    private func effortStat(value: String, label: String) -> some View {
-        VStack(spacing: 1) {
-            Text(value)
-                .font(.system(size: 12, weight: .semibold, design: .rounded).monospacedDigit())
-            Text(label)
-                .font(.system(size: 9))
-                .foregroundStyle(.quaternary)
         }
     }
 
@@ -189,9 +197,12 @@ struct MilestoneCard: View {
         .frame(width: 56, height: 4)
     }
 
-    // MARK: - Projection
+    // MARK: - Status sentence
 
-    private var projectionLine: some View {
+    /// Single calm sentence that interprets the milestone's projected delivery
+    /// using the linked habits' recent rate. Returns nil when there isn't
+    /// enough data — silence over weak claims.
+    private var goalStatusSentence: String? {
         let totalSessionsPerDay = milestone.linkedReminders.reduce(0.0) { total, linked in
             guard let summary = trackerSummaries.first(where: {
                 $0.calendarIdentifier == linked.calendarIdentifier && $0.reminderTitle == linked.reminderTitle
@@ -201,13 +212,26 @@ struct MilestoneCard: View {
             return total + rate
         }
         let projected = Int(totalSessionsPerDay * Double(milestone.daysRemaining))
+        let dateStr = Self.dateFormatter.string(from: milestone.targetDate)
+        let consistency = effort?.consistencyRate ?? 0
 
-        return Group {
-            if projected > 0 {
-                Text("≈ \(projected) more sessions by \(Self.dateFormatter.string(from: milestone.targetDate))")
-                    .font(.system(size: 10))
-                    .foregroundStyle(.quaternary)
-            }
+        // Not enough history yet — keep quiet.
+        guard let effort, effort.totalDays >= 7 else { return nil }
+
+        if consistency >= 0.7 {
+            return projected > 0
+                ? "Strong — projecting \(projected) more sessions by \(dateStr)."
+                : "Strong pace toward \(dateStr)."
+        } else if consistency >= 0.4 {
+            return projected > 0
+                ? "On pace — about \(projected) more sessions by \(dateStr)."
+                : "On pace for \(dateStr)."
+        } else if consistency > 0 {
+            return projected > 0
+                ? "Slow pace — about \(projected) more sessions by \(dateStr)."
+                : "Slow pace — \(dateStr) approaching."
+        } else {
+            return "Quiet so far — \(dateStr) approaching."
         }
     }
 

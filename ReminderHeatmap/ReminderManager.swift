@@ -27,6 +27,44 @@ final class ReminderManager: ObservableObject {
     @Published var isCalendarAuthorized = false
     @Published var calendarEvents: [CalendarEvent] = []
     @Published var availableLists: [ReminderListInfo] = []
+    /// When non-nil, only completions from this list ID are counted. Layered
+    /// on top of the user's normal excluded-lists preference: all other lists
+    /// are added to the effective exclusion set for the duration of the focus.
+    @Published var focusedListID: String? = nil
+
+    /// Combine the user's "always exclude" preferences with the optional
+    /// focus filter. If `focusedListID` is set, every other available list is
+    /// added to the exclusion set so only the focused list survives.
+    private func effectiveExcludedIDs() -> Set<String> {
+        let base = ExcludedListsStore.current()
+        guard let focused = focusedListID, !focused.isEmpty else { return base }
+        let others = Set(availableLists.map(\.identifier)).subtracting([focused])
+        return base.union(others)
+    }
+
+    /// Focus the heatmap on a single list (pass nil to clear). Triggers a
+    /// full refresh so every derived signal — heatmap, trackers, insights —
+    /// reflects the filter consistently.
+    func focusList(to id: String?) async {
+        let trimmed = (id?.isEmpty ?? true) ? nil : id
+        guard trimmed != focusedListID else { return }
+        focusedListID = trimmed
+        await refresh()
+    }
+
+    // Settings sheet — lifted to App level so Cmd+, can open it from any tab.
+    @Published var showSettings: Bool = false
+
+    /// Most recent successful completion. Used to show an undo toast.
+    /// The App view observes this and renders a transient toast that lets
+    /// the user undo immediately.
+    struct CompletionEvent: Equatable {
+        let id: UUID
+        let title: String
+        let reminderID: String     // EKReminder calendarItemIdentifier (for undo)
+        let timestamp: Date
+    }
+    @Published var lastCompletion: CompletionEvent?
 
     var behaviorIntelligence: BehaviorIntelligence {
         BehaviorIntelligence.compute(
@@ -59,6 +97,7 @@ final class ReminderManager: ObservableObject {
 
     private let store = EKEventStore()
     private var storeChangedObserver: Any?
+    private var cloudSyncObserver: Any?
 
     var currentYear: Int { Calendar.current.component(.year, from: Date()) }
 
@@ -76,10 +115,24 @@ final class ReminderManager: ObservableObject {
                 await HeatmapData.shared.invalidateCache()
             }
         }
+        // Reload milestones when iCloud delivers a remote change so the UI
+        // catches up without requiring a manual refresh.
+        cloudSyncObserver = NotificationCenter.default.addObserver(
+            forName: CloudKVSync.didUpdateNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.milestones = MilestoneStore.load()
+            }
+        }
     }
 
     deinit {
         if let observer = storeChangedObserver {
+            NotificationCenter.default.removeObserver(observer)
+        }
+        if let observer = cloudSyncObserver {
             NotificationCenter.default.removeObserver(observer)
         }
     }
@@ -94,7 +147,18 @@ final class ReminderManager: ObservableObject {
         todayCount >= dailyGoal
     }
 
+    /// Current EventKit authorization status for reminders. Lets the UI tell
+    /// the difference between "not determined" (we can prompt) vs "denied"
+    /// (we have to send the user to System Settings).
+    var remindersAuthorizationStatus: EKAuthorizationStatus {
+        EKEventStore.authorizationStatus(for: .reminder)
+    }
+
     func requestAccess() async {
+        // If the user previously denied access, requestFullAccessToReminders()
+        // will not re-prompt — it returns false silently. We surface this
+        // state via remindersAuthorizationStatus so the UI can route the user
+        // to System Settings.
         do {
             let granted = try await store.requestFullAccessToReminders()
             isAuthorized = granted
@@ -104,6 +168,14 @@ final class ReminderManager: ObservableObject {
             }
         } catch {
             isAuthorized = false
+        }
+    }
+
+    /// Open System Settings → Privacy → Reminders so the user can grant access
+    /// after a previous denial.
+    nonisolated static func openRemindersPrivacySettings() {
+        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Reminders") {
+            NSWorkspace.shared.open(url)
         }
     }
 
@@ -119,7 +191,7 @@ final class ReminderManager: ObservableObject {
         let calendar = Calendar.current
         let today = calendar.startOfDay(for: Date())
 
-        let excludedIDs = ExcludedListsStore.current()
+        let excludedIDs = effectiveExcludedIDs()
 
         // Rolling 90-day window for stats (streak + weekCount), independent of year
         let rollingDays = await HeatmapData.shared.fetchDays(last: 90, excludedListIDs: excludedIDs)
@@ -203,6 +275,7 @@ final class ReminderManager: ObservableObject {
         await fetchCalendarEvents()
 
         scheduleWeeklyDigest()
+        scheduleEveningNudge()
     }
 
     func switchYear(to year: Int) async {
@@ -210,7 +283,7 @@ final class ReminderManager: ObservableObject {
         isFetching = true
         defer { isFetching = false }
         let targetYear = year
-        let excludedIDs = ExcludedListsStore.current()
+        let excludedIDs = effectiveExcludedIDs()
         let fetchedDays = await HeatmapData.shared.fetchYearData(year: targetYear, excludedListIDs: excludedIDs)
         guard selectedYear == targetYear else { return }
         yearDays = fetchedDays
@@ -266,12 +339,38 @@ final class ReminderManager: ObservableObject {
 
         do {
             try store.save(target, commit: true)
+            let completedID = target.calendarItemIdentifier
+            let completedTitle = target.title ?? title
             markNeedsRefresh()
             await refreshIfNeeded()
             WidgetCenter.shared.reloadAllTimelines()
+            // Emit undo event AFTER refresh so toast is consistent with UI state.
+            await MainActor.run {
+                self.lastCompletion = CompletionEvent(
+                    id: UUID(),
+                    title: completedTitle,
+                    reminderID: completedID,
+                    timestamp: Date()
+                )
+                // Quiet warm tick on success — opt-out via Settings,
+                // suppressed during Focus quiet mode.
+                CompletionSoundService.play()
+            }
             return true
         } catch {
             return false
+        }
+    }
+
+    /// Open the Apple Reminders app. Best-effort; falls back gracefully if the
+    /// URL scheme is unavailable.
+    nonisolated static func openInRemindersApp() {
+        if let url = URL(string: "x-apple-reminderkit://") {
+            NSWorkspace.shared.open(url)
+            return
+        }
+        if let url = URL(string: "x-apple-reminders://") {
+            NSWorkspace.shared.open(url)
         }
     }
 
@@ -524,11 +623,18 @@ final class ReminderManager: ObservableObject {
         MilestoneStore.save(milestones)
     }
 
+    func setNextStep(_ text: String?, for milestone: Milestone) {
+        guard let idx = milestones.firstIndex(where: { $0.id == milestone.id }) else { return }
+        let trimmed = text?.trimmingCharacters(in: .whitespacesAndNewlines)
+        milestones[idx].nextStep = (trimmed?.isEmpty ?? true) ? nil : trimmed
+        MilestoneStore.save(milestones)
+    }
+
     // MARK: - Calendar Integration
 
     func checkCalendarAuthorization() {
         let status = EKEventStore.authorizationStatus(for: .event)
-        isCalendarAuthorized = status == .fullAccess || status == .authorized
+        isCalendarAuthorized = status == .fullAccess
     }
 
     func requestCalendarAccess() async {
@@ -549,8 +655,15 @@ final class ReminderManager: ObservableObject {
     }
 
     private func scheduleWeeklyDigest() {
+        // Honor user opt-in. If disabled, cancel any previously scheduled
+        // digest. We never request authorization here — that flows through
+        // the Settings toggle so users get the system prompt in context.
+        let enabled = UserDefaults.standard.bool(forKey: "notifyWeeklyDigest")
         let center = UNUserNotificationCenter.current()
-        center.requestAuthorization(options: [.alert, .sound]) { _, _ in }
+        guard enabled else {
+            center.removePendingNotificationRequests(withIdentifiers: ["weekly-digest"])
+            return
+        }
 
         let content = UNMutableNotificationContent()
         content.title = "Plotted Weekly Digest"
@@ -566,5 +679,76 @@ final class ReminderManager: ObservableObject {
 
         center.removePendingNotificationRequests(withIdentifiers: ["weekly-digest"])
         center.add(request)
+    }
+
+    /// 7 PM weekday nudge listing how many open daily habits still need to
+    /// be done today. Triggered from `refresh()` after `trackerSummaries` is
+    /// populated. Cancels itself if the toggle is off or no open habits exist.
+    private func scheduleEveningNudge() {
+        let enabled = UserDefaults.standard.bool(forKey: "notifyEveningNudge")
+        let center = UNUserNotificationCenter.current()
+        guard enabled else {
+            center.removePendingNotificationRequests(withIdentifiers: ["evening-nudge"])
+            return
+        }
+
+        // Honor an active Focus filter that asked Plotted to go quiet. The
+        // Focus filter intent flips this key when a focus mode begins and
+        // clears it when the focus ends.
+        if UserDefaults.standard.bool(forKey: "focusQuietActive") {
+            center.removePendingNotificationRequests(withIdentifiers: ["evening-nudge"])
+            return
+        }
+
+        // Count daily habits with no completion yet today. Uses the same
+        // heuristic the Today card uses: last day's count == 0 and the
+        // habit had activity in the last 14 days.
+        let completedTitles = Set(currentDayReminders.map(\.title))
+        let openCount = trackerSummaries.filter { summary in
+            let todayDone = summary.days.last?.count ?? 0
+            guard todayDone == 0 else { return false }
+            let recent14 = summary.days.suffix(14).reduce(0) { $0 + $1.count }
+            return recent14 >= 1 || !completedTitles.contains(summary.reminderTitle)
+        }.count
+
+        guard openCount > 0 else {
+            center.removePendingNotificationRequests(withIdentifiers: ["evening-nudge"])
+            return
+        }
+
+        let content = UNMutableNotificationContent()
+        content.title = "Quiet evening so far"
+        content.body = openCount == 1
+            ? "1 habit still open today."
+            : "\(openCount) habits still open today."
+        content.sound = nil // calm — don't ring
+
+        var comps = DateComponents()
+        comps.hour = 19
+        let trigger = UNCalendarNotificationTrigger(dateMatching: comps, repeats: true)
+        let request = UNNotificationRequest(identifier: "evening-nudge", content: content, trigger: trigger)
+
+        center.removePendingNotificationRequests(withIdentifiers: ["evening-nudge"])
+        center.add(request)
+    }
+
+    /// Request notification permission. Surfaces the system prompt the first
+    /// time and is a no-op after that. Returns the resulting granted state.
+    func requestNotificationAuthorization() async -> Bool {
+        let center = UNUserNotificationCenter.current()
+        return (try? await center.requestAuthorization(options: [.alert, .sound])) ?? false
+    }
+
+    /// Async getter for the current authorization status — lets Settings
+    /// show "denied" hints with a deep link into System Settings.
+    func notificationAuthorizationStatus() async -> UNAuthorizationStatus {
+        await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
+    }
+
+    /// Re-evaluate both notification schedules. Call after a toggle flip or
+    /// after `refresh()` recomputes `weekCount` / `trackerSummaries`.
+    func rescheduleNotifications() {
+        scheduleWeeklyDigest()
+        scheduleEveningNudge()
     }
 }

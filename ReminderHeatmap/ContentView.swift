@@ -4,16 +4,37 @@ struct ContentView: View {
     @ObservedObject var manager: ReminderManager
     @State private var selectedDay: HeatmapDay?
     @State private var showYearReview = false
-    @State private var showSettings = false
+    @State private var showWeeklyReview = false
     @State private var showGoalCelebration = false
     @State private var showMilestoneCreate = false
     @State private var editingMilestone: Milestone?
     @State private var todayExpanded = false
     @State private var showNewReminder = false
+    @State private var showYearPicker = false
     @State private var editingReminder: ReminderManager.EditableReminder?
     @State private var deleteConfirmation: ReminderManager.EditableReminder?
     @Environment(\.colorScheme) private var colorScheme
     @AppStorage("appearanceMode") private var appearanceMode: String = AppearanceMode.system.rawValue
+    @AppStorage("dimCalendarHeavyDays") private var dimCalendarHeavyDays: Bool = false
+    @AppStorage("askForEnergyTag") private var askForEnergyTag: Bool = false
+    /// Set when a completion fires AND the user has opted in to the energy
+    /// prompt AND today hasn't been tagged yet. The sheet binding clears
+    /// this so the prompt only fires once per completion.
+    @State private var energyPrompt: EnergyPromptContext?
+
+    /// Calendar-heavy day set. Empty when calendar isn't authorized or when
+    /// there's not enough data. Heuristic: a day is "heavy" when it has 4+
+    /// events. Keeps the computation cheap (single pass over `calendarEvents`).
+    private var heavyMeetingDates: Set<Date> {
+        guard manager.isCalendarAuthorized, !manager.calendarEvents.isEmpty else { return [] }
+        let cal = Calendar.current
+        var counts: [Date: Int] = [:]
+        for e in manager.calendarEvents {
+            let day = cal.startOfDay(for: e.startDate)
+            counts[day, default: 0] += 1
+        }
+        return Set(counts.compactMap { $0.value >= 4 ? $0.key : nil })
+    }
 
     var body: some View {
         ScrollView {
@@ -25,36 +46,53 @@ struct ContentView: View {
                 if manager.isAuthorized {
                     // 1. Page header — serif date + stats + weekday rhythm
                     pageHeader
-                        .padding(.horizontal, 20)
+                        .padding(.horizontal, HeatmapTheme.pageHorizontalPadding)
 
                     Divider()
                         .opacity(0.4)
-                        .padding(.horizontal, 20)
+                        .padding(.horizontal, HeatmapTheme.pageHorizontalPadding)
 
                     // 2. Keystone Habit (only when present)
                     if let keystone = manager.behaviorIntelligence.keystoneHabit {
                         keystoneCard(keystone)
-                            .padding(.horizontal, 20)
+                            .padding(.horizontal, HeatmapTheme.pageHorizontalPadding)
                     }
 
-                    // 3. Today task list with progress bar
-                    todayCard
-                        .padding(.horizontal, 20)
+                    // 2b. Smart suggestion — at most one timely behavioral tip,
+                    // hidden when nothing meaningful qualifies (silence rule).
+                    if let suggestion = smartSuggestion {
+                        smartSuggestionCard(suggestion)
+                            .padding(.horizontal, HeatmapTheme.pageHorizontalPadding)
+                    }
+
+                    // 3. Today task list with progress bar — preceded by the
+                    // streak-at-risk eyebrow when warranted, so the warning
+                    // sits next to the action that resolves it.
+                    VStack(alignment: .leading, spacing: 8) {
+                        if streakAtRisk {
+                            streakAtRiskChip
+                        }
+                        if quietModeActive {
+                            quietModeChip
+                        }
+                        todayCard
+                    }
+                    .padding(.horizontal, HeatmapTheme.pageHorizontalPadding)
 
                     // 4. Active goal(s)
                     activeGoalsSection
-                        .padding(.horizontal, 20)
+                        .padding(.horizontal, HeatmapTheme.pageHorizontalPadding)
 
                     // 5. Heatmap (kept per request)
                     heatmapCard
-                        .padding(.horizontal, 20)
+                        .padding(.horizontal, HeatmapTheme.pageHorizontalPadding)
 
                     // 6. Footer
                     footer
-                        .padding(.horizontal, 20)
+                        .padding(.horizontal, HeatmapTheme.pageHorizontalPadding)
                 }
             }
-            .padding(.top, 76)
+            .padding(.top, HeatmapTheme.pageTopPadding)
             .padding(.bottom, 18)
         }
         .navigationTitle("")
@@ -66,15 +104,18 @@ struct ContentView: View {
                     Image(systemName: "plus")
                 }
                 .disabled(!manager.isAuthorized)
-                .help("New reminder")
+                .help("New reminder (⌘N)")
                 .keyboardShortcut("n", modifiers: .command)
+                .accessibilityLabel("New reminder")
             }
             ToolbarItem(placement: .automatic) {
                 Button {
-                    showSettings = true
+                    manager.showSettings = true
                 } label: {
                     Image(systemName: "gearshape")
                 }
+                .help("Settings (⌘,)")
+                .accessibilityLabel("Settings")
             }
         }
         .sheet(item: $selectedDay) { day in
@@ -85,9 +126,11 @@ struct ContentView: View {
             YearInReviewView(yearDays: manager.yearDays, year: manager.selectedYear, badges: manager.badges)
                 .frame(minWidth: 400, minHeight: 500)
         }
-        .sheet(isPresented: $showSettings) {
-            SettingsView(manager: manager)
+        .sheet(isPresented: $showWeeklyReview) {
+            WeeklyReviewSheet(manager: manager)
+                .frame(minWidth: 420, minHeight: 520)
         }
+        // Settings sheet is presented at the App level so Cmd+, works from any tab.
         .sheet(isPresented: $showNewReminder) {
             NewReminderView(manager: manager)
         }
@@ -118,6 +161,15 @@ struct ContentView: View {
                 onDelete: { manager.deleteMilestone(milestone) }
             )
         }
+        .sheet(item: $energyPrompt) { ctx in
+            EnergyTagPromptSheet(reminderTitle: ctx.reminderTitle) { tag in
+                EnergyTagStore.append(EnergyTagEntry(
+                    timestamp: Date(),
+                    reminderTitle: ctx.reminderTitle,
+                    tag: tag
+                ))
+            }
+        }
         .overlay(alignment: .center) {
             if showGoalCelebration {
                 GoalCelebrationView()
@@ -132,40 +184,51 @@ struct ContentView: View {
                     }
             }
         }
-        .onChange(of: manager.dailyGoalMet) { met in
+        .onChange(of: manager.dailyGoalMet) { _, met in
             if met {
                 withAnimation(.spring(response: 0.4)) {
                     showGoalCelebration = true
                 }
             }
         }
+        .onChange(of: manager.lastCompletion) { _, event in
+            // Prompt for an energy tag at most once per day, only when the
+            // user has opted in. Silence over noise.
+            guard askForEnergyTag,
+                  let event,
+                  !EnergyTagStore.hasTaggedToday() else { return }
+            energyPrompt = EnergyPromptContext(reminderTitle: event.title)
+        }
     }
 
-    // MARK: - Page Header (serif date + stats + weekday rhythm)
+    // MARK: - Page Header (sentence hero + supporting line + weekday rhythm)
 
     private var pageHeader: some View {
         let chips = WeekRhythm.currentWeekChips(rollingDays: manager.days)
-        let activeThisWeek = chips.filter { !$0.isFuture && $0.count > 0 }.count
-        let yearActiveDays = pastDays.filter { $0.count > 0 }.count
 
         return VStack(alignment: .leading, spacing: 14) {
-            // Big serif date
-            Text(longDateString)
-                .font(.system(size: 30, weight: .regular, design: .serif))
-                .foregroundStyle(.primary)
-                .lineLimit(1)
-                .minimumScaleFactor(0.7)
-
-            // Stats triplet
-            HStack(spacing: 18) {
-                statTriplet(value: "\(manager.weekCount)", label: "this week")
-                statTriplet(value: "\(manager.todayCount)", label: "of \(manager.dailyGoal) today",
-                            valueColor: manager.dailyGoalMet ? HeatmapTheme.accentGreen(for: colorScheme) : .primary)
-                statTriplet(value: "\(yearActiveDays)", label: "active days")
-                Spacer(minLength: 0)
+            // Tiny date eyebrow + serif hero sentence. The sentence is the
+            // page's answer to "how am I doing today?" — date is metadata.
+            VStack(alignment: .leading, spacing: 8) {
+                Text(longDateString)
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(.tertiary)
+                    .tracking(0.4)
+                Text(heroSentence)
+                    .font(HeatmapTheme.pageHeaderFont)
+                    .foregroundStyle(.primary)
+                    .lineLimit(2)
+                    .minimumScaleFactor(0.7)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .id(heroSentence)
+                    .transition(.opacity.combined(with: .move(edge: .top)))
+                    .animation(.easeOut(duration: 0.25), value: heroSentence)
+                    .accessibilityLabel(heroSentence)
             }
 
-            // Day-of-week chips + summary line
+            // Day-of-week chips + a single supporting line (today / week /
+            // streak). Replaces the old stats triplet — same info, one row,
+            // less competition with the hero.
             HStack(alignment: .center, spacing: 12) {
                 HStack(spacing: 6) {
                     ForEach(chips) { chip in
@@ -173,13 +236,19 @@ struct ContentView: View {
                     }
                 }
 
-                Text("\(activeThisWeek)/7 this week")
+                Text("\(manager.todayCount) of \(manager.dailyGoal) today")
                     .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(.secondary)
                 + Text(" · ")
                     .font(.system(size: 11))
                     .foregroundStyle(.tertiary)
-                + Text("\(manager.streak)-day streak")
+                + Text("\(manager.weekCount) this week")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(.secondary)
+                + Text(" · ")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.tertiary)
+                + Text(manager.streak > 0 ? "\(manager.streak)-day streak" : "no streak yet")
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(manager.streak > 0 ? HeatmapTheme.accentWarm(for: colorScheme) : .secondary)
 
@@ -189,7 +258,143 @@ struct ContentView: View {
                     .font(.system(size: 11))
                     .foregroundStyle(.tertiary)
             }
+
+            // Earned identity line — appears only when a real streak or
+            // sustained run has earned it. Quiet italic afterthought, sits
+            // beneath the support row to register without competing with
+            // the hero. Silence over weak claims.
+            if let identity = earnedIdentityLine {
+                Text(identity)
+                    .font(.system(size: 12, weight: .regular, design: .serif).italic())
+                    .foregroundStyle(.secondary)
+                    .accessibilityLabel(identity)
+            }
         }
+    }
+
+    /// Identity statement surfaced on Home — gated so we only claim something
+    /// once the data has earned the claim. Returns nil otherwise.
+    private var earnedIdentityLine: String? {
+        let streak = manager.streak
+        let raw = manager.behaviorIntelligence.identityStatement
+        // "Just getting started" is the BehaviorIntelligence stand-in for
+        // insufficient data — don't surface it on Home.
+        guard raw != "Just getting started" else { return nil }
+        // Require a real signal: either a meaningful streak or a non-trivial
+        // identity statement (the latter implies activeDays ≥ 7 by construction).
+        guard streak >= 7 || raw.lowercased().contains("show up") || raw.lowercased().contains("rhythm") || raw.lowercased().contains("pace") else {
+            return nil
+        }
+        return raw
+    }
+
+    /// Single-sentence interpretation of today's state. Calm, definitive,
+    /// branches on pacing + goal completion. This is the page's hero — the
+    /// answer to "how am I doing today?" — not a stat.
+    private var heroSentence: String {
+        let today = manager.todayCount
+        let goal = max(manager.dailyGoal, 1)
+        let open = max(0, goal - today)
+        let weekday = Calendar.current.weekdaySymbols[Calendar.current.component(.weekday, from: Date()) - 1]
+        let streak = manager.streak
+
+        // Streak-protection mode: when a streak is alive but today is still
+        // empty, the hero leads with the at-risk framing rather than pacing.
+        if streak >= 3, today == 0 {
+            return "Quiet start — \(streak)-day streak still open."
+        }
+
+        if manager.dailyGoalMet {
+            if streak >= 3 {
+                return "Today's goal complete. \(streak)-day streak holding."
+            }
+            return today > goal
+                ? "Past today's goal."
+                : "Today's goal complete."
+        }
+
+        let profile = PacingProfile.compute(from: manager.days)
+        let pacing = profile.pacing(forDate: Date(), currentReminders: manager.currentDayReminders)
+
+        if pacing.isInsufficient {
+            return today == 0
+                ? "Quiet start to \(weekday)."
+                : "\(today) done so far today."
+        }
+
+        switch pacing.state {
+        case .strong:
+            return today == 0 ? "Strong week so far." : "Strong day so far."
+        case .onPace:
+            return "On pace today."
+        case .quiet:
+            return today == 0
+                ? "Quiet start to \(weekday)."
+                : "Easing in — \(today) done."
+        case .behind:
+            return open == 1
+                ? "Behind today — one left to catch up."
+                : "Behind today — \(open) left to catch up."
+        case .insufficient:
+            return today == 0 ? "Quiet start." : "\(today) done so far today."
+        }
+    }
+
+    /// True when there's an active streak at risk and the user hasn't completed
+    /// anything yet today. Drives the warm warning chip above the date header.
+    private var streakAtRisk: Bool {
+        guard manager.streak > 0, manager.todayCount == 0 else { return false }
+        return manager.insights?.streakAtRisk == true
+    }
+
+    /// True when the macOS Focus filter has asked Plotted to go quiet — used
+    /// by the `quietModeChip` on Home so users can see the integration is
+    /// actually doing something.
+    private var quietModeActive: Bool {
+        UserDefaults.standard.bool(forKey: "focusQuietActive")
+    }
+
+    private var quietModeChip: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "moon.zzz")
+                .font(.system(size: 10, weight: .medium))
+                .foregroundStyle(.tertiary)
+            Text("Quiet mode")
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(.secondary)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 5)
+        .background(
+            HeatmapTheme.emptyColor(for: colorScheme),
+            in: RoundedRectangle(cornerRadius: 8)
+        )
+        .help("A Focus filter is keeping Plotted quiet. The evening nudge is paused.")
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("Quiet mode on. Evening nudge paused by a Focus filter.")
+    }
+
+    private var streakAtRiskChip: some View {
+        let warm = HeatmapTheme.accentWarm(for: colorScheme)
+        return HStack(spacing: 6) {
+            Image(systemName: "flame.fill")
+                .font(.system(size: 10, weight: .medium))
+                .foregroundStyle(warm)
+            Text("\(manager.streak)-day streak at risk")
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(warm)
+            Text("finish one to keep it")
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 5)
+        .background(
+            warm.opacity(colorScheme == .dark ? 0.12 : 0.08),
+            in: RoundedRectangle(cornerRadius: 8)
+        )
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("\(manager.streak)-day streak at risk. Finish one to keep it.")
     }
 
     private func statTriplet(value: String, label: String, valueColor: Color = .primary) -> some View {
@@ -197,6 +402,8 @@ struct ContentView: View {
             Text(value)
                 .font(.system(size: 22, weight: .bold, design: .rounded).monospacedDigit())
                 .foregroundStyle(valueColor)
+                .contentTransition(.numericText())
+                .animation(.easeOut(duration: 0.25), value: value)
             Text(label)
                 .font(.system(size: 11))
                 .foregroundStyle(.secondary)
@@ -206,8 +413,11 @@ struct ContentView: View {
     private func weekdayChip(_ chip: WeekdayChipState) -> some View {
         let green = HeatmapTheme.accentGreen(for: colorScheme)
         let size: CGFloat = 22
+        let ringDiameter: CGFloat = size + 4 // 2pt gap outside the chip body
 
         return ZStack {
+            // 1. Inner chip body — same shape as a regular completed/empty
+            //    chip so today reads consistently with the rest of the strip.
             if chip.isFuture {
                 Circle()
                     .strokeBorder(HeatmapTheme.emptyColor(for: colorScheme), lineWidth: 1)
@@ -215,34 +425,59 @@ struct ContentView: View {
                 Text(chip.letter)
                     .font(.system(size: 9, weight: .medium))
                     .foregroundStyle(.tertiary)
-            } else if chip.isToday {
-                Circle()
-                    .strokeBorder(green, lineWidth: 2)
-                    .frame(width: size, height: size)
-                if chip.count > 0 {
-                    Circle()
-                        .fill(green.opacity(0.18))
-                        .frame(width: size - 4, height: size - 4)
-                }
-                Text(chip.letter)
-                    .font(.system(size: 9, weight: .semibold))
-                    .foregroundStyle(green)
             } else if chip.count > 0 {
                 Circle()
                     .fill(green)
                     .frame(width: size, height: size)
                 Text(chip.letter)
-                    .font(.system(size: 9, weight: .semibold))
+                    .font(.system(size: 9, weight: chip.isToday ? .bold : .semibold))
                     .foregroundStyle(.white)
             } else {
                 Circle()
                     .fill(HeatmapTheme.emptyColor(for: colorScheme))
                     .frame(width: size, height: size)
-                Text(chip.letter)
-                    .font(.system(size: 9, weight: .medium))
-                    .foregroundStyle(.tertiary)
+                if chip.isToday {
+                    // Empty today: letter takes the green so the day still
+                    // reads as "the present moment" without an inner fill.
+                    Text(chip.letter)
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundStyle(green)
+                } else {
+                    Text(chip.letter)
+                        .font(.system(size: 9, weight: .medium))
+                        .foregroundStyle(.tertiary)
+                }
+            }
+
+            // 2. "Today" marker — a 1pt ring sitting just outside the chip,
+            //    drawn last so it's never obscured by the inner fill. Works
+            //    identically for done / empty today, so today + done is now
+            //    the most visually present state on the strip.
+            if chip.isToday {
+                Circle()
+                    .strokeBorder(green, lineWidth: 1)
+                    .frame(width: ringDiameter, height: ringDiameter)
             }
         }
+        .frame(width: ringDiameter, height: ringDiameter) // reserve space for the ring
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(weekdayChipAccessibilityLabel(chip))
+    }
+
+    /// Build a VoiceOver-friendly description for a weekday chip.
+    private func weekdayChipAccessibilityLabel(_ chip: WeekdayChipState) -> String {
+        // chip.weekday: 1 = Sun … 7 = Sat — Calendar weekdaySymbols is 0-indexed.
+        let symbols = Calendar.current.weekdaySymbols
+        let dayName = (chip.weekday >= 1 && chip.weekday <= symbols.count)
+            ? symbols[chip.weekday - 1]
+            : "Day"
+        let todayPrefix = chip.isToday ? "\(dayName), today" : dayName
+        if chip.isFuture { return "\(dayName), upcoming" }
+        if chip.count == 0 {
+            return chip.isToday ? "\(todayPrefix), no completions yet" : "\(todayPrefix), no completions"
+        }
+        let unit = chip.count == 1 ? "completion" : "completions"
+        return "\(todayPrefix), \(chip.count) \(unit)"
     }
 
     private var longDateString: String {
@@ -275,14 +510,12 @@ struct ContentView: View {
             currentDayReminders: manager.currentDayReminders
         )
 
-        let bg: Color = colorScheme == .dark
-            ? Color(red: 0.075, green: 0.18, blue: 0.11)
-            : Color(red: 0.91, green: 0.97, blue: 0.93)
-
-        return HStack(alignment: .top, spacing: 0) {
+        // Flat layout — left accent stripe carries the keystone identity, no
+        // tinted card chrome. Lets the message breathe inside the page flow.
+        return HStack(alignment: .top, spacing: 12) {
             Rectangle()
                 .fill(green)
-                .frame(width: 3)
+                .frame(width: 2)
 
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 5) {
@@ -290,20 +523,18 @@ struct ContentView: View {
                         .font(.system(size: 10, weight: .semibold))
                         .foregroundStyle(green)
                     Text("KEYSTONE HABIT")
-                        .font(.system(size: 10, weight: .bold))
-                        .tracking(0.8)
-                        .foregroundStyle(green)
+                        .font(.system(size: 10, weight: .semibold))
+                        .tracking(1.0)
+                        .foregroundStyle(.tertiary)
                 }
                 styledKeystoneText(message, trackerName: keystone.trackerName, accent: green)
-                    .font(.system(size: 13))
+                    .font(.system(size: 14))
                     .foregroundStyle(.primary)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            .padding(.vertical, 14)
-            .padding(.horizontal, 14)
+            .padding(.vertical, 4)
             Spacer(minLength: 0)
         }
-        .background(bg, in: RoundedRectangle(cornerRadius: 12))
     }
 
     /// Render the keystone message with the tracker name bolded.
@@ -319,6 +550,59 @@ struct ContentView: View {
             result = result + Text(parts[i])
         }
         return result
+    }
+
+    // MARK: - Smart Suggestion
+
+    /// One-shot, low-priority behavioral tip surfaced on Home. Returns nil
+    /// when there isn't a high-confidence, timely signal — silence beats a
+    /// weak claim.
+    private var smartSuggestion: (eyebrow: String, message: String, accent: Color)? {
+        let warm = HeatmapTheme.accentWarm(for: colorScheme)
+        let green = HeatmapTheme.accentGreen(for: colorScheme)
+        let bi = manager.behaviorIntelligence
+
+        // 1. Sustainability: spiking ahead of baseline — gently suggest pacing.
+        if let sustain = bi.sustainability, sustain.trend == .spiking {
+            return ("PACE", sustain.message, warm)
+        }
+
+        // 2. Strongest correlation with ≥30% lift — surface it as actionable.
+        if let corr = bi.correlations.first, corr.liftPercentage >= 30 {
+            return ("PATTERN", corr.message, green)
+        }
+
+        // 3. Sustainability: declining — gentle re-engage nudge.
+        if let sustain = bi.sustainability, sustain.trend == .declining {
+            return ("RHYTHM", sustain.message, warm)
+        }
+
+        return nil
+    }
+
+    /// Renders the smart suggestion using the same flat-stripe idiom as the
+    /// keystone card, so they share a visual family but distinct accent.
+    private func smartSuggestionCard(_ suggestion: (eyebrow: String, message: String, accent: Color)) -> some View {
+        HStack(alignment: .top, spacing: 12) {
+            Rectangle()
+                .fill(suggestion.accent)
+                .frame(width: 2)
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text(suggestion.eyebrow)
+                    .font(.system(size: 10, weight: .semibold))
+                    .tracking(1.0)
+                    .foregroundStyle(.tertiary)
+                Text(suggestion.message)
+                    .font(.system(size: 14))
+                    .foregroundStyle(.primary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(.vertical, 4)
+            Spacer(minLength: 0)
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("\(suggestion.eyebrow): \(suggestion.message)")
     }
 
     // MARK: - Footer
@@ -349,22 +633,31 @@ struct ContentView: View {
             HStack {
                 Text(activeCount == 1 ? "ACTIVE GOAL" : "ACTIVE GOALS")
                     .font(.system(size: 10, weight: .semibold))
-                    .tracking(0.8)
+                    .tracking(1.0)
                     .foregroundStyle(.tertiary)
                 Spacer()
                 if !sorted.isEmpty {
                     Button {
                         showMilestoneCreate = true
                     } label: {
-                        HStack(spacing: 3) {
+                        HStack(spacing: 4) {
                             Image(systemName: "plus")
-                                .font(.system(size: 9, weight: .semibold))
+                                .font(.system(size: 10, weight: .semibold))
                             Text("Add")
-                                .font(.system(size: 11, weight: .medium))
+                                .font(.system(size: 11, weight: .semibold))
                         }
-                        .foregroundStyle(.tertiary)
+                        .foregroundStyle(.primary.opacity(0.85))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(
+                            HeatmapTheme.emptyColor(for: colorScheme),
+                            in: RoundedRectangle(cornerRadius: 8)
+                        )
+                        .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .help("Add a new goal")
+                    .accessibilityLabel("Add goal")
                 }
             }
 
@@ -402,7 +695,7 @@ struct ContentView: View {
                         .foregroundStyle(.tertiary)
                 }
                 .padding(14)
-                .background(HeatmapTheme.cardBackground(for: colorScheme), in: RoundedRectangle(cornerRadius: 12))
+                .background(HeatmapTheme.cardBackground(for: colorScheme), in: RoundedRectangle(cornerRadius: HeatmapTheme.cardRadius))
             }
             .buttonStyle(.plain)
         } else {
@@ -419,19 +712,6 @@ struct ContentView: View {
                         }
                     )
                 }
-
-                Button { showMilestoneCreate = true } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: "plus")
-                            .font(.system(size: 10, weight: .medium))
-                        Text("Add goal")
-                            .font(.system(size: 11, weight: .medium))
-                    }
-                    .foregroundStyle(.tertiary)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 6)
-                }
-                .buttonStyle(.plain)
             }
         }
     }
@@ -476,46 +756,60 @@ struct ContentView: View {
                     .tracking(0.8)
                     .foregroundStyle(.secondary)
                 Spacer()
-                Text("\(manager.todayCount) / \(manager.dailyGoal)")
-                    .font(.system(size: 12, weight: .medium, design: .rounded).monospacedDigit())
-                    .foregroundStyle(.secondary)
+                HStack(spacing: 6) {
+                    Text("\(manager.todayCount) / \(manager.dailyGoal)")
+                        .font(.system(size: 12, weight: .medium, design: .rounded).monospacedDigit())
+                        .foregroundStyle(.secondary)
+                    Text("·")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.quaternary)
+                    Text("\(Int((progress * 100).rounded()))%")
+                        .font(.system(size: 12, weight: .medium, design: .rounded).monospacedDigit())
+                        .foregroundStyle(manager.dailyGoalMet
+                                         ? HeatmapTheme.accentGreen(for: colorScheme)
+                                         : .secondary)
+                        .contentTransition(.numericText())
+                        .animation(.easeOut(duration: 0.2), value: manager.todayCount)
+                }
             }
             .padding(.horizontal, 14)
             .padding(.top, 12)
             .padding(.bottom, 8)
 
-            // Progress bar
+            // Progress bar (rounded, slightly thicker)
             GeometryReader { geo in
                 ZStack(alignment: .leading) {
-                    Rectangle()
+                    Capsule()
                         .fill(HeatmapTheme.emptyColor(for: colorScheme))
-                    Rectangle()
+                    Capsule()
                         .fill(manager.dailyGoalMet
                               ? HeatmapTheme.accentGreen(for: colorScheme)
-                              : HeatmapTheme.accentGreen(for: colorScheme).opacity(0.7))
-                        .frame(width: geo.size.width * progress)
+                              : HeatmapTheme.accentGreen(for: colorScheme).opacity(0.75))
+                        .frame(width: max(0, geo.size.width * progress))
+                        .animation(.easeOut(duration: 0.25), value: progress)
                 }
             }
-            .frame(height: 2)
+            .frame(height: 3)
+            .padding(.horizontal, 14)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("Today's progress")
+            .accessibilityValue("\(manager.todayCount) of \(manager.dailyGoal), \(Int((progress * 100).rounded())) percent")
 
             // Body
             if completed.isEmpty && openHabits.isEmpty {
-                VStack(spacing: 6) {
-                    Text("Your day is wide open")
-                        .font(.callout)
-                        .foregroundStyle(HeatmapTheme.mutedText(for: colorScheme))
-                    Text("Every completed task lights up your heatmap.")
-                        .font(.caption)
-                        .foregroundStyle(.tertiary)
-                }
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 26)
+                wideOpenEmptyState
             } else {
                 VStack(spacing: 0) {
                     // Completed (checkmark + strikethrough)
                     ForEach(Array(completed.prefix(completedLimit).enumerated()), id: \.element.id) { idx, reminder in
                         if idx > 0 { taskDivider }
-                        completedRow(reminder)
+                        TodayCompletedRow(
+                            reminder: reminder,
+                            manager: manager,
+                            timeFormatter: Self.timeFormatter,
+                            onEdit: { editable in editingReminder = editable },
+                            onDelete: { editable in deleteConfirmation = editable }
+                        )
                     }
 
                     if !completed.isEmpty && !openHabits.isEmpty {
@@ -525,14 +819,32 @@ struct ContentView: View {
                     // Open habits (empty circle, optional keystone tag)
                     ForEach(Array(openHabits.prefix(openLimit).enumerated()), id: \.offset) { idx, habit in
                         if idx > 0 { taskDivider }
-                        openHabitRow(habit, isKeystone: habit.reminderTitle == keystoneName)
+                        TodayOpenHabitRow(
+                            habit: habit,
+                            isKeystone: habit.reminderTitle == keystoneName,
+                            manager: manager,
+                            onEdit: { editable in editingReminder = editable },
+                            onDelete: { editable in deleteConfirmation = editable }
+                        )
                     }
 
                     if extraCount > 0 || todayExpanded {
+                        // When expanded, recompute how many were originally hidden
+                        // so the toggle keeps that context as a parenthetical.
+                        let hiddenWhenCollapsed = max(
+                            (completed.count - 5) + (openHabits.count - 6),
+                            0
+                        )
                         Button {
                             withAnimation(.easeInOut(duration: 0.18)) { todayExpanded.toggle() }
                         } label: {
-                            Text(todayExpanded ? "Show less" : "…and \(extraCount) more")
+                            Text(
+                                todayExpanded
+                                    ? (hiddenWhenCollapsed > 0
+                                       ? "Show less (\(hiddenWhenCollapsed) hidden)"
+                                       : "Show less")
+                                    : "…and \(extraCount) more"
+                            )
                                 .font(.system(size: 11))
                                 .foregroundStyle(.tertiary)
                                 .frame(maxWidth: .infinity)
@@ -543,7 +855,6 @@ struct ContentView: View {
                 }
             }
         }
-        .background(HeatmapTheme.cardBackground(for: colorScheme), in: RoundedRectangle(cornerRadius: 12))
     }
 
     private var taskDivider: some View {
@@ -552,131 +863,29 @@ struct ContentView: View {
             .padding(.leading, 38)
     }
 
-    private func completedRow(_ reminder: CompletedReminder) -> some View {
-        let green = HeatmapTheme.accentGreen(for: colorScheme)
-        return Button {
-            guard !reminder.reminderIdentifier.isEmpty else { return }
-            Task { await manager.uncompleteReminder(reminderID: reminder.reminderIdentifier) }
-        } label: {
-            HStack(spacing: 10) {
-                Image(systemName: "checkmark.circle.fill")
-                    .font(.system(size: 14))
-                    .foregroundStyle(green)
-                Text(reminder.title)
-                    .font(.system(size: 13))
-                    .strikethrough(true, color: .secondary.opacity(0.6))
+    /// Shown inside the Today card when there are no completed reminders
+    /// and no open recurring habits for today.
+    private var wideOpenEmptyState: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "sparkles")
+                .font(.system(size: 13))
+                .foregroundStyle(HeatmapTheme.accentGreen(for: colorScheme).opacity(0.7))
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Wide open day")
+                    .font(.system(size: 13, weight: .medium))
+                Text("Nothing scheduled. Add one with ⌘N or open Reminders.")
+                    .font(.system(size: 11))
                     .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                Spacer()
-                Text(Self.timeFormatter.string(from: reminder.completionTime))
-                    .font(.system(size: 11, design: .rounded).monospacedDigit())
-                    .foregroundStyle(.tertiary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 9)
-            .contentShape(Rectangle())
+            Spacer(minLength: 0)
         }
-        .buttonStyle(.plain)
-        .help("Tap to uncomplete")
-        .contextMenu {
-            Button("Uncomplete") {
-                guard !reminder.reminderIdentifier.isEmpty else { return }
-                Task { await manager.uncompleteReminder(reminderID: reminder.reminderIdentifier) }
-            }
-            Button("Edit…") {
-                guard !reminder.reminderIdentifier.isEmpty else { return }
-                Task {
-                    if let editable = await manager.loadEditableReminder(reminderID: reminder.reminderIdentifier) {
-                        editingReminder = editable
-                    }
-                }
-            }
-            Divider()
-            Button("Delete…", role: .destructive) {
-                guard !reminder.reminderIdentifier.isEmpty else { return }
-                Task {
-                    if let editable = await manager.loadEditableReminder(reminderID: reminder.reminderIdentifier) {
-                        deleteConfirmation = editable
-                    }
-                }
-            }
-        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 14)
     }
 
-    private func openHabitRow(_ habit: TrackerSummary, isKeystone: Bool) -> some View {
-        let green = HeatmapTheme.accentGreen(for: colorScheme)
-        return Button {
-            Task {
-                await manager.completeReminder(
-                    title: habit.reminderTitle,
-                    calendarIdentifier: habit.calendarIdentifier
-                )
-            }
-        } label: {
-            HStack(spacing: 10) {
-                Image(systemName: "circle")
-                    .font(.system(size: 14))
-                    .foregroundStyle(.secondary.opacity(0.5))
-                Text(habit.reminderTitle)
-                    .font(.system(size: 13))
-                    .foregroundStyle(.primary)
-                    .lineLimit(1)
-                Spacer()
-                if isKeystone {
-                    HStack(spacing: 3) {
-                        Image(systemName: "arrow.right")
-                            .font(.system(size: 9, weight: .semibold))
-                        Text("keystone")
-                            .font(.system(size: 11, weight: .medium, design: .monospaced))
-                    }
-                    .foregroundStyle(green)
-                }
-            }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 9)
-            .contentShape(Rectangle())
-            .overlay(alignment: .leading) {
-                if isKeystone {
-                    Rectangle()
-                        .fill(green)
-                        .frame(width: 2)
-                }
-            }
-        }
-        .buttonStyle(.plain)
-        .help("Tap to mark done")
-        .contextMenu {
-            Button("Mark done") {
-                Task {
-                    await manager.completeReminder(
-                        title: habit.reminderTitle,
-                        calendarIdentifier: habit.calendarIdentifier
-                    )
-                }
-            }
-            Button("Edit…") {
-                Task {
-                    if let editable = await manager.loadEditableReminder(
-                        title: habit.reminderTitle,
-                        calendarIdentifier: habit.calendarIdentifier
-                    ) {
-                        editingReminder = editable
-                    }
-                }
-            }
-            Divider()
-            Button("Delete…", role: .destructive) {
-                Task {
-                    if let editable = await manager.loadEditableReminder(
-                        title: habit.reminderTitle,
-                        calendarIdentifier: habit.calendarIdentifier
-                    ) {
-                        deleteConfirmation = editable
-                    }
-                }
-            }
-        }
-    }
+    // Row views moved to TodayCompletedRow / TodayOpenHabitRow structs (below)
+    // so they can hold per-row hover state for tactile feedback.
 
     // MARK: - Heatmap Card
 
@@ -689,11 +898,18 @@ struct ContentView: View {
                 legendBar
             }
 
+            // Focus chip — only visible when a list is focused
+            if let focusedID = manager.focusedListID,
+               let info = manager.availableLists.first(where: { $0.identifier == focusedID }) {
+                focusChip(info: info)
+            }
+
             // Full-year grid — the hero
             YearHeatmapGrid(
                 days: manager.yearDays,
                 year: manager.selectedYear,
-                onDayTap: { day in selectedDay = day }
+                onDayTap: { day in selectedDay = day },
+                dimmedDates: dimCalendarHeavyDays ? heavyMeetingDates : []
             )
 
             // Stats + actions row
@@ -705,7 +921,19 @@ struct ContentView: View {
                 Spacer()
 
                 HStack(spacing: 10) {
+                    focusMenu
+                    calendarOverlayButton
                     ShareHeatmapView(yearDays: manager.yearDays, year: manager.selectedYear)
+                    Button {
+                        showWeeklyReview = true
+                    } label: {
+                        Image(systemName: "calendar.badge.clock")
+                            .font(.caption)
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(.secondary)
+                    .help("Weekly Review")
+                    .accessibilityLabel("Weekly Review")
                     Button {
                         showYearReview = true
                     } label: {
@@ -715,11 +943,121 @@ struct ContentView: View {
                     .buttonStyle(.plain)
                     .foregroundStyle(.secondary)
                     .help("Year in Review")
+                    .accessibilityLabel("Year in Review")
                 }
             }
         }
         .padding(18)
-        .background(HeatmapTheme.cardBackground(for: colorScheme), in: RoundedRectangle(cornerRadius: 14))
+        .background(HeatmapTheme.cardBackground(for: colorScheme),
+                    in: RoundedRectangle(cornerRadius: HeatmapTheme.cardRadius))
+    }
+
+    // MARK: - Calendar Overlay Toggle
+
+    /// Toggle for the calendar-context overlay. When calendar access is
+    /// granted, it switches `dimCalendarHeavyDays` on/off. When access is
+    /// missing, tapping kicks off the permission request — meaning the
+    /// feature is finally discoverable from Home, not buried in Settings.
+    private var calendarOverlayButton: some View {
+        let active = manager.isCalendarAuthorized && dimCalendarHeavyDays
+        let iconName = active ? "calendar.circle.fill" : "calendar"
+        let label = manager.isCalendarAuthorized
+            ? (dimCalendarHeavyDays
+                ? "Hide calendar context"
+                : "Show calendar context — dims heavy-meeting days")
+            : "Connect Calendar to dim heavy-meeting days"
+
+        return Button {
+            if manager.isCalendarAuthorized {
+                dimCalendarHeavyDays.toggle()
+            } else {
+                Task { await manager.requestCalendarAccess() }
+            }
+        } label: {
+            Image(systemName: iconName)
+                .font(.caption)
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(active
+                         ? HeatmapTheme.accentGreen(for: colorScheme)
+                         : .secondary)
+        .help(label)
+        .accessibilityLabel(label)
+    }
+
+    /// Chip indicating which list the heatmap is currently focused on, with
+    /// a one-click clear button. Only rendered when `manager.focusedListID`
+    /// resolves to a known list.
+    private func focusChip(info: ReminderListInfo) -> some View {
+        HStack(spacing: 6) {
+            Circle()
+                .fill(ListColorPalette.color(for: info.colorIndex))
+                .frame(width: 7, height: 7)
+            Text("Focused on \(info.title)")
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(.secondary)
+            Button {
+                Task { await manager.focusList(to: nil) }
+            } label: {
+                Image(systemName: "xmark.circle.fill")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.tertiary)
+            }
+            .buttonStyle(.plain)
+            .help("Show all lists")
+            .accessibilityLabel("Clear list focus")
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 5)
+        .background(
+            HeatmapTheme.emptyColor(for: colorScheme),
+            in: RoundedRectangle(cornerRadius: 8)
+        )
+        .accessibilityElement(children: .combine)
+    }
+
+    /// Menu that lets the user focus the heatmap on a single list (or clear
+    /// the focus). Shown next to the Share button in the heatmap actions row.
+    @ViewBuilder
+    private var focusMenu: some View {
+        if !manager.availableLists.isEmpty {
+            Menu {
+                Button {
+                    Task { await manager.focusList(to: nil) }
+                } label: {
+                    HStack {
+                        Text("All lists")
+                        if manager.focusedListID == nil {
+                            Image(systemName: "checkmark")
+                        }
+                    }
+                }
+                Divider()
+                ForEach(manager.availableLists) { list in
+                    Button {
+                        Task { await manager.focusList(to: list.identifier) }
+                    } label: {
+                        HStack {
+                            Text(list.title)
+                            if manager.focusedListID == list.identifier {
+                                Image(systemName: "checkmark")
+                            }
+                        }
+                    }
+                }
+            } label: {
+                Image(systemName: manager.focusedListID == nil
+                      ? "line.3.horizontal.decrease.circle"
+                      : "line.3.horizontal.decrease.circle.fill")
+                    .font(.caption)
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .foregroundStyle(manager.focusedListID == nil ? .secondary : HeatmapTheme.accentGreen(for: colorScheme))
+            .help("Focus heatmap on one list")
+            .accessibilityLabel("Filter heatmap by list")
+        }
     }
 
     // MARK: - Year Switcher
@@ -735,10 +1073,24 @@ struct ContentView: View {
             }
             .buttonStyle(.plain)
             .disabled(!canGoBack)
+            .help("Previous year (⌘[)")
+            .accessibilityLabel("Previous year")
 
-            Text("\(manager.selectedYear, format: .number.grouping(.never))")
-                .font(.subheadline.weight(.semibold))
-                .monospacedDigit()
+            Button {
+                showYearPicker.toggle()
+            } label: {
+                Text("\(manager.selectedYear, format: .number.grouping(.never))")
+                    .font(.subheadline.weight(.semibold))
+                    .monospacedDigit()
+                    .foregroundStyle(.primary)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("Jump to year")
+            .accessibilityLabel("Year \(manager.selectedYear), tap to choose another year")
+            .popover(isPresented: $showYearPicker, arrowEdge: .bottom) {
+                yearPickerList
+            }
 
             Button {
                 Task { await manager.switchYear(to: manager.selectedYear + 1) }
@@ -749,7 +1101,43 @@ struct ContentView: View {
             }
             .buttonStyle(.plain)
             .disabled(!canGoForward)
+            .help("Next year (⌘])")
+            .accessibilityLabel("Next year")
         }
+    }
+
+    /// Popover list of every year between earliestYear and currentYear.
+    /// Shown when the user clicks the year label in the switcher — saves
+    /// repeated chevron clicks when jumping across many years of data.
+    private var yearPickerList: some View {
+        let years = Array(manager.earliestYear...manager.currentYear).reversed()
+        return VStack(alignment: .leading, spacing: 0) {
+            ForEach(Array(years), id: \.self) { year in
+                Button {
+                    showYearPicker = false
+                    Task { await manager.switchYear(to: year) }
+                } label: {
+                    HStack {
+                        Text("\(year, format: .number.grouping(.never))")
+                            .font(.system(size: 13, weight: year == manager.selectedYear ? .semibold : .regular, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundStyle(.primary)
+                        Spacer()
+                        if year == manager.selectedYear {
+                            Image(systemName: "checkmark")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(HeatmapTheme.accentGreen(for: colorScheme))
+                        }
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .frame(minWidth: 120, alignment: .leading)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.vertical, 4)
     }
 
     private var canGoBack: Bool { manager.selectedYear > manager.earliestYear }
@@ -763,7 +1151,7 @@ struct ContentView: View {
                 .font(.system(size: 8))
                 .foregroundStyle(.secondary)
             ForEach(0..<5, id: \.self) { i in
-                RoundedRectangle(cornerRadius: 2)
+                RoundedRectangle(cornerRadius: 3, style: .continuous)
                     .fill(HeatmapTheme.levelColors(for: colorScheme)[i])
                     .frame(width: 9, height: 9)
             }
@@ -771,10 +1159,10 @@ struct ContentView: View {
                 .font(.system(size: 8))
                 .foregroundStyle(.secondary)
 
-            RoundedRectangle(cornerRadius: 2)
+            RoundedRectangle(cornerRadius: 3, style: .continuous)
                 .fill(Color.clear)
                 .overlay(
-                    RoundedRectangle(cornerRadius: 2)
+                    RoundedRectangle(cornerRadius: 3, style: .continuous)
                         .strokeBorder(HeatmapTheme.futureBorder(for: colorScheme), lineWidth: 1)
                 )
                 .frame(width: 9, height: 9)
@@ -822,140 +1210,148 @@ struct ContentView: View {
 
     // MARK: - Permission Section
 
+    /// Full-bleed access prompt rendered in place of the heatmap when the user
+    /// has not granted Reminders access yet. Shares all copy and behavior with
+    /// the compact card in Settings via `RemindersAccessCard`.
     private var permissionSection: some View {
-        VStack(spacing: 16) {
-            Image(systemName: "lock.shield")
-                .font(.largeTitle)
-                .foregroundStyle(.orange)
+        RemindersAccessCard(manager: manager, style: .full)
+            .padding(.horizontal)
+    }
+}
 
-            Text("Reminders Access Needed")
+// MARK: - Reminders Access Card (shared by Home permissionSection + Settings)
+
+/// Single source of truth for the Reminders-permission affordance. The Home
+/// tab shows the `.full` variant in place of the heatmap; Settings shows the
+/// `.compact` variant inside its card stack. Both share the same copy and
+/// behavior so denied-then-prompt cycles read consistently.
+struct RemindersAccessCard: View {
+    enum Style { case full, compact }
+
+    @ObservedObject var manager: ReminderManager
+    let style: Style
+
+    @Environment(\.colorScheme) private var colorScheme
+
+    private var isDenied: Bool {
+        manager.remindersAuthorizationStatus == .denied
+            || manager.remindersAuthorizationStatus == .restricted
+    }
+
+    private var iconName: String {
+        isDenied ? "exclamationmark.triangle.fill" : "lock.shield"
+    }
+
+    private var iconColor: Color {
+        isDenied
+            ? HeatmapTheme.accentDanger(for: colorScheme)
+            : HeatmapTheme.accentWarm(for: colorScheme)
+    }
+
+    private var title: String {
+        isDenied ? "Reminders access was denied" : "Reminders access needed"
+    }
+
+    private var bodyText: String {
+        isDenied
+            ? "macOS won't re-prompt once denied. Open System Settings → Privacy & Security → Reminders, then turn Plotted on."
+            : "Nothing leaves your Mac. Plotted reads completed reminders to build your heatmap."
+    }
+
+    private var actionTitle: String {
+        isDenied ? "Open System Settings" : "Grant access"
+    }
+
+    private func runAction() {
+        if isDenied {
+            ReminderManager.openRemindersPrivacySettings()
+        } else {
+            Task {
+                await manager.requestAccess()
+                if manager.isAuthorized { await manager.refresh() }
+            }
+        }
+    }
+
+    var body: some View {
+        switch style {
+        case .full:    fullStyle
+        case .compact: compactStyle
+        }
+    }
+
+    // MARK: Full (Home tab)
+
+    private var fullStyle: some View {
+        VStack(spacing: 16) {
+            Image(systemName: iconName)
+                .font(.largeTitle)
+                .foregroundStyle(iconColor)
+
+            Text(title.capitalizingFirstLetter())
                 .font(.headline)
 
-            Text("Plotted reads your completed reminders to build the heatmap. No data leaves your Mac.")
+            Text(bodyText)
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
 
-            Button {
-                Task {
-                    await manager.requestAccess()
-                    if manager.isAuthorized {
-                        await manager.refresh()
-                    }
-                }
-            } label: {
-                Text("Grant Access")
+            Button(action: runAction) {
+                Text(actionTitle)
                     .frame(maxWidth: .infinity)
                     .padding()
-                    .background(Color.green, in: RoundedRectangle(cornerRadius: 12))
+                    .background(HeatmapTheme.accentGreen(for: colorScheme),
+                                in: RoundedRectangle(cornerRadius: HeatmapTheme.cardRadius))
                     .foregroundStyle(.white)
                     .fontWeight(.semibold)
             }
-
-            Button {
-                if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Reminders") {
-                    NSWorkspace.shared.open(url)
-                }
-            } label: {
-                Text("Open System Settings")
-                    .font(.caption)
-                    .foregroundStyle(.blue)
-            }
             .buttonStyle(.plain)
+
+            if isDenied {
+                Text("Plotted will pick up your decision automatically when you return.")
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+                    .multilineTextAlignment(.center)
+            }
         }
         .padding(24)
-        .background(HeatmapTheme.cardBackground(for: colorScheme), in: RoundedRectangle(cornerRadius: 16))
-        .padding(.horizontal)
+        .background(HeatmapTheme.cardBackground(for: colorScheme),
+                    in: RoundedRectangle(cornerRadius: HeatmapTheme.cardRadius + 4))
     }
-}
 
-// MARK: - Stat Card
+    // MARK: Compact (Settings sheet)
 
-private struct StatCard: View {
-    let title: String
-    let value: String
-    var accent: Bool = false
-
-    @Environment(\.colorScheme) private var colorScheme
-
-    var body: some View {
-        VStack(spacing: 4) {
-            Text(value)
-                .font(.title2.bold().monospacedDigit())
-                .foregroundStyle(accent ? .green : .primary)
-            Text(title)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-        }
-        .frame(maxWidth: .infinity)
-        .frame(height: 72)
-        .background(HeatmapTheme.cardBackground(for: colorScheme), in: RoundedRectangle(cornerRadius: 12))
-    }
-}
-
-// MARK: - Streak Stat Card (with freeze indicator)
-
-private struct StreakStatCard: View {
-    let streak: Int
-    let freezeUsed: Bool
-
-    @Environment(\.colorScheme) private var colorScheme
-
-    var body: some View {
-        VStack(spacing: 4) {
-            HStack(spacing: 3) {
-                Text("\(streak)d")
-                    .font(.title2.bold().monospacedDigit())
-                    .foregroundStyle(streak > 0 ? .green : .primary)
-                if freezeUsed {
-                    Image(systemName: "snowflake")
-                        .font(.caption2)
-                        .foregroundStyle(.cyan)
+    private var compactStyle: some View {
+        HStack(alignment: .top, spacing: 12) {
+            Image(systemName: iconName)
+                .font(.system(size: 16))
+                .foregroundStyle(iconColor)
+                .padding(.top, 2)
+            VStack(alignment: .leading, spacing: 6) {
+                Text(title)
+                    .font(.system(size: 13, weight: .medium))
+                Text(bodyText)
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Button(action: runAction) {
+                    Text(actionTitle)
+                        .font(.system(size: 12, weight: .medium))
                 }
+                .padding(.top, 2)
             }
-            Text("Streak")
-                .font(.caption)
-                .foregroundStyle(.secondary)
+            Spacer(minLength: 0)
         }
-        .frame(maxWidth: .infinity)
-        .frame(height: 72)
-        .background(HeatmapTheme.cardBackground(for: colorScheme), in: RoundedRectangle(cornerRadius: 12))
     }
 }
 
-// MARK: - Goal Stat Card (with progress ring)
-
-private struct GoalStatCard: View {
-    let todayCount: Int
-    let goal: Int
-    let progress: Double
-
-    @Environment(\.colorScheme) private var colorScheme
-
-    var body: some View {
-        VStack(spacing: 4) {
-            ZStack {
-                Circle()
-                    .stroke(HeatmapTheme.emptyColor(for: colorScheme), lineWidth: 3)
-                    .frame(width: 30, height: 30)
-                Circle()
-                    .trim(from: 0, to: progress)
-                    .stroke(
-                        todayCount >= goal ? HeatmapTheme.accentGreen(for: colorScheme) : .orange,
-                        style: StrokeStyle(lineWidth: 3, lineCap: .round)
-                    )
-                    .frame(width: 30, height: 30)
-                    .rotationEffect(.degrees(-90))
-                Text("\(todayCount)")
-                    .font(.system(size: 12, weight: .bold).monospacedDigit())
-            }
-            Text("of \(goal) goal")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-        }
-        .frame(maxWidth: .infinity)
-        .frame(height: 72)
-        .background(HeatmapTheme.cardBackground(for: colorScheme), in: RoundedRectangle(cornerRadius: 12))
+private extension String {
+    /// Used to render the same lowercase title in headline case for the
+    /// full-bleed variant without duplicating copy.
+    func capitalizingFirstLetter() -> String {
+        guard let first = first else { return self }
+        return String(first).uppercased() + dropFirst()
     }
 }
 
@@ -986,6 +1382,10 @@ struct YearHeatmapGrid: View {
     let days: [HeatmapDay]
     let year: Int
     var onDayTap: ((HeatmapDay) -> Void)?
+    /// Optional set of day-starts to render at reduced opacity. Used by the
+    /// calendar overlay so users can correlate completion pace with busy
+    /// meeting days. Empty by default — no visual change when unused.
+    var dimmedDates: Set<Date> = []
 
     @Environment(\.colorScheme) private var colorScheme
 
@@ -1143,13 +1543,14 @@ struct YearHeatmapGrid: View {
                 day: day,
                 size: cellSize,
                 color: HeatmapTheme.cellColor(for: day.count, scheme: colorScheme),
+                isDimmed: dimmedDates.contains(Calendar.current.startOfDay(for: day.date)),
                 onTap: { onDayTap?(day) }
             )
         case .future:
-            RoundedRectangle(cornerRadius: 2)
+            RoundedRectangle(cornerRadius: 3, style: .continuous)
                 .fill(Color.clear)
                 .overlay(
-                    RoundedRectangle(cornerRadius: 2)
+                    RoundedRectangle(cornerRadius: 3, style: .continuous)
                         .strokeBorder(HeatmapTheme.futureBorder(for: colorScheme), lineWidth: 1)
                 )
                 .frame(width: cellSize, height: cellSize)
@@ -1166,10 +1567,12 @@ private struct HeatmapCellView: View {
     let day: HeatmapDay
     let size: CGFloat
     let color: Color
+    var isDimmed: Bool = false
     var onTap: (() -> Void)?
 
     @State private var showTooltip = false
     @State private var hoverTask: Task<Void, Never>?
+    @State private var isHovering = false
 
     private static let dateFormatter: DateFormatter = {
         let f = DateFormatter()
@@ -1178,10 +1581,17 @@ private struct HeatmapCellView: View {
     }()
 
     var body: some View {
-        RoundedRectangle(cornerRadius: 2)
+        // Slightly larger corner radius (3) feels friendlier and less
+        // spreadsheet-y than GitHub's 2pt squares. The subtle hover scale
+        // gives the marquee artifact a small sign of life.
+        RoundedRectangle(cornerRadius: 3, style: .continuous)
             .fill(color)
+            .opacity(isDimmed ? 0.45 : 1.0)
             .frame(width: size, height: size)
+            .scaleEffect(isHovering ? 1.18 : 1.0)
+            .animation(.spring(response: 0.22, dampingFraction: 0.7), value: isHovering)
             .onHover { hovering in
+                isHovering = hovering
                 hoverTask?.cancel()
                 if hovering {
                     hoverTask = Task {
@@ -1211,5 +1621,291 @@ private struct HeatmapCellView: View {
                 }
                 .padding(8)
             }
+    }
+}
+
+// MARK: - Today Card Rows (with hover state)
+
+private struct TodayCompletedRow: View {
+    let reminder: CompletedReminder
+    let manager: ReminderManager
+    let timeFormatter: DateFormatter
+    let onEdit: (ReminderManager.EditableReminder) -> Void
+    let onDelete: (ReminderManager.EditableReminder) -> Void
+
+    @State private var isHovered = false
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        let green = HeatmapTheme.accentGreen(for: colorScheme)
+        Button {
+            guard !reminder.reminderIdentifier.isEmpty else { return }
+            Task { await manager.uncompleteReminder(reminderID: reminder.reminderIdentifier) }
+        } label: {
+            HStack(spacing: 10) {
+                Image(systemName: "checkmark.circle.fill")
+                    .font(.system(size: 14))
+                    .foregroundStyle(green)
+                Text(reminder.title)
+                    .font(.system(size: 13))
+                    .strikethrough(true, color: green.opacity(0.5))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                Spacer()
+                if isHovered {
+                    Text("undo")
+                        .font(.system(size: 10, weight: .medium, design: .monospaced))
+                        .foregroundStyle(.tertiary)
+                        .transition(.opacity)
+                }
+                Text(timeFormatter.string(from: reminder.completionTime))
+                    .font(.system(size: 11, design: .rounded).monospacedDigit())
+                    .foregroundStyle(.tertiary)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 9)
+            .contentShape(Rectangle())
+            .background(
+                isHovered
+                    ? Color.primary.opacity(colorScheme == .dark ? 0.06 : 0.04)
+                    : Color.clear
+            )
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering in
+            withAnimation(.easeOut(duration: 0.12)) { isHovered = hovering }
+        }
+        .help("Tap to uncomplete")
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(reminder.title), completed at \(timeFormatter.string(from: reminder.completionTime))")
+        .accessibilityHint("Activate to undo completion")
+        .contextMenu {
+            Button("Uncomplete") {
+                guard !reminder.reminderIdentifier.isEmpty else { return }
+                Task { await manager.uncompleteReminder(reminderID: reminder.reminderIdentifier) }
+            }
+            Button("Edit…") {
+                guard !reminder.reminderIdentifier.isEmpty else { return }
+                Task {
+                    if let editable = await manager.loadEditableReminder(reminderID: reminder.reminderIdentifier) {
+                        onEdit(editable)
+                    }
+                }
+            }
+            Divider()
+            Button("Open in Reminders") {
+                ReminderManager.openInRemindersApp()
+            }
+            Divider()
+            Button("Delete…", role: .destructive) {
+                guard !reminder.reminderIdentifier.isEmpty else { return }
+                Task {
+                    if let editable = await manager.loadEditableReminder(reminderID: reminder.reminderIdentifier) {
+                        onDelete(editable)
+                    }
+                }
+            }
+        }
+    }
+}
+
+private struct TodayOpenHabitRow: View {
+    let habit: TrackerSummary
+    let isKeystone: Bool
+    let manager: ReminderManager
+    let onEdit: (ReminderManager.EditableReminder) -> Void
+    let onDelete: (ReminderManager.EditableReminder) -> Void
+
+    @State private var isHovered = false
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        let green = HeatmapTheme.accentGreen(for: colorScheme)
+        Button {
+            Task {
+                await manager.completeReminder(
+                    title: habit.reminderTitle,
+                    calendarIdentifier: habit.calendarIdentifier
+                )
+            }
+        } label: {
+            HStack(spacing: 10) {
+                // Empty circle → preview check on hover (telegraphs the action)
+                ZStack {
+                    Image(systemName: "circle")
+                        .font(.system(size: 14))
+                        .foregroundStyle(isHovered ? green.opacity(0.9) : .secondary.opacity(0.5))
+                    if isHovered {
+                        Image(systemName: "checkmark")
+                            .font(.system(size: 8, weight: .bold))
+                            .foregroundStyle(green)
+                            .transition(.opacity.combined(with: .scale(scale: 0.6)))
+                    }
+                }
+                .frame(width: 14, height: 14)
+                .animation(.easeOut(duration: 0.12), value: isHovered)
+
+                Text(habit.reminderTitle)
+                    .font(.system(size: 13))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                Spacer()
+                if isKeystone {
+                    HStack(spacing: 3) {
+                        Image(systemName: "arrow.right")
+                            .font(.system(size: 9, weight: .semibold))
+                            .accessibilityHidden(true)
+                        Text("keystone")
+                            .font(.system(size: 11, weight: .medium, design: .monospaced))
+                    }
+                    .foregroundStyle(green)
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 9)
+            .contentShape(Rectangle())
+            .background(
+                isHovered
+                    ? Color.primary.opacity(colorScheme == .dark ? 0.06 : 0.04)
+                    : Color.clear
+            )
+            .overlay(alignment: .leading) {
+                if isKeystone {
+                    Rectangle()
+                        .fill(green)
+                        .frame(width: 2)
+                }
+            }
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering in
+            withAnimation(.easeOut(duration: 0.12)) { isHovered = hovering }
+        }
+        .help("Tap to mark done")
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(isKeystone ? "\(habit.reminderTitle), keystone habit" : habit.reminderTitle)
+        .accessibilityHint("Activate to mark done")
+        .contextMenu {
+            Button("Mark done") {
+                Task {
+                    await manager.completeReminder(
+                        title: habit.reminderTitle,
+                        calendarIdentifier: habit.calendarIdentifier
+                    )
+                }
+            }
+            Button("Edit…") {
+                Task {
+                    if let editable = await manager.loadEditableReminder(
+                        title: habit.reminderTitle,
+                        calendarIdentifier: habit.calendarIdentifier
+                    ) {
+                        onEdit(editable)
+                    }
+                }
+            }
+            Divider()
+            Button("Open in Reminders") {
+                ReminderManager.openInRemindersApp()
+            }
+            Divider()
+            Button("Delete…", role: .destructive) {
+                Task {
+                    if let editable = await manager.loadEditableReminder(
+                        title: habit.reminderTitle,
+                        calendarIdentifier: habit.calendarIdentifier
+                    ) {
+                        onDelete(editable)
+                    }
+                }
+            }
+        }
+    }
+}
+
+// MARK: - Energy Tag Prompt
+//
+// Lightweight sheet that fires once per day (when opted in) after a
+// completion. Tagging is optional — "Skip" is recorded so the daily
+// rate-limit knows the prompt fired and won't badger again.
+
+/// Identifiable wrapper so `.sheet(item:)` can drive the prompt.
+struct EnergyPromptContext: Identifiable {
+    let id = UUID()
+    let reminderTitle: String
+}
+
+struct EnergyTagPromptSheet: View {
+    let reminderTitle: String
+    let onSelect: (EnergyTag) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            // Eyebrow + serif question — matches the editorial register
+            // used elsewhere in the app.
+            VStack(alignment: .leading, spacing: 6) {
+                Text("ENERGY · JUST NOW")
+                    .font(.system(size: 10, weight: .semibold))
+                    .tracking(1.2)
+                    .foregroundStyle(.tertiary)
+                Text("How was that?")
+                    .font(.system(size: 22, weight: .regular, design: .serif))
+                    .foregroundStyle(.primary)
+                Text("After “\(reminderTitle)”")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+            }
+
+            HStack(spacing: 8) {
+                ForEach(EnergyTag.meaningful) { tag in
+                    chip(tag: tag)
+                }
+                Spacer(minLength: 0)
+            }
+
+            HStack {
+                Spacer()
+                Button("Skip") {
+                    onSelect(.skip)
+                    dismiss()
+                }
+                .buttonStyle(.plain)
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(.tertiary)
+                .keyboardShortcut(.cancelAction)
+            }
+        }
+        .padding(22)
+        .frame(width: 340)
+        .background(HeatmapTheme.cardBackground(for: colorScheme))
+    }
+
+    private func chip(tag: EnergyTag) -> some View {
+        Button {
+            onSelect(tag)
+            dismiss()
+        } label: {
+            VStack(spacing: 6) {
+                Text(tag.emoji)
+                    .font(.system(size: 22))
+                Text(tag.label)
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(.primary)
+            }
+            .frame(width: 86, height: 70)
+            .background(
+                HeatmapTheme.emptyColor(for: colorScheme).opacity(0.5),
+                in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .strokeBorder(.secondary.opacity(0.18), lineWidth: 1)
+            )
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Tag this completion as \(tag.label)")
     }
 }
