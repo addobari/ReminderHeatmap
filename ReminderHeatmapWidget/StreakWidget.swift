@@ -30,7 +30,7 @@ struct StreakTimelineProvider: TimelineProvider {
 
     private func makeEntry() async -> StreakEntry {
         let status = EKEventStore.authorizationStatus(for: .reminder)
-        guard status == .fullAccess || status == .authorized else {
+        guard status == .fullAccess else {
             return StreakEntry(date: .now, streak: 0, isAuthorized: false)
         }
 

@@ -30,7 +30,7 @@ struct TrackerTimelineProvider: TimelineProvider {
 
     private func makeEntry() async -> TrackerEntry {
         let status = EKEventStore.authorizationStatus(for: .reminder)
-        guard status == .fullAccess || status == .authorized else {
+        guard status == .fullAccess else {
             return TrackerEntry(date: .now, summaries: [], isAuthorized: false)
         }
 

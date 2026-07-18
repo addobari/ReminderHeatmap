@@ -7,6 +7,10 @@ struct Milestone: Codable, Identifiable, Hashable {
     var why: String
     var linkedReminders: [LinkedReminder]
     var reflection: String?
+    /// One-line "what's the next concrete move" prompt. Surfaces to Today as a
+    /// single quiet eyebrow when this milestone is active. Optional — old
+    /// payloads decode to `nil` via Codable's `decodeIfPresent` synthesis.
+    var nextStep: String?
     var createdAt: Date
 
     struct LinkedReminder: Codable, Hashable, Identifiable {
@@ -23,6 +27,7 @@ struct Milestone: Codable, Identifiable, Hashable {
         why: String = "",
         linkedReminders: [LinkedReminder] = [],
         reflection: String? = nil,
+        nextStep: String? = nil,
         createdAt: Date = Date()
     ) {
         self.id = id
@@ -31,6 +36,7 @@ struct Milestone: Codable, Identifiable, Hashable {
         self.why = why
         self.linkedReminders = linkedReminders
         self.reflection = reflection
+        self.nextStep = nextStep
         self.createdAt = createdAt
     }
 
@@ -66,7 +72,9 @@ struct Milestone: Codable, Identifiable, Hashable {
 // MARK: - Persistence
 
 enum MilestoneStore {
-    private static let key = "com.addobari.plotted.milestones"
+    /// Shared with `CloudKVSync.milestonesKey` so iCloud sync mirrors the
+    /// same blob the local store reads.
+    static let key = CloudKVSync.milestonesKey
 
     static func load() -> [Milestone] {
         guard let data = UserDefaults.standard.data(forKey: key),
@@ -78,7 +86,7 @@ enum MilestoneStore {
 
     static func save(_ milestones: [Milestone]) {
         if let data = try? JSONEncoder().encode(milestones) {
-            UserDefaults.standard.set(data, forKey: key)
+            CloudKVSync.setData(data, forKey: key)
         }
     }
 }

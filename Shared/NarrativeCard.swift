@@ -91,7 +91,7 @@ struct NarrativeCard: View {
             }
         }
         .padding(14)
-        .background(HeatmapTheme.cardBackground(for: colorScheme), in: RoundedRectangle(cornerRadius: 12))
+        .background(HeatmapTheme.cardBackground(for: colorScheme), in: RoundedRectangle(cornerRadius: HeatmapTheme.cardRadius))
         .overlay(alignment: .leading) {
             if let accentColor {
                 Rectangle()

@@ -9,47 +9,54 @@ struct SystemView: View {
 
     var body: some View {
         ScrollView {
-            VStack(spacing: 22) {
-                // 1. Page header — serif identity statement + balance ring
-                pageHeader
-                    .padding(.horizontal, 20)
-
-                Divider()
-                    .opacity(0.4)
-                    .padding(.horizontal, 20)
-
-                // 2. Domains
-                VStack(alignment: .leading, spacing: 8) {
-                    sectionLabel("DOMAINS")
-                    domainsCard
-                }
-                .padding(.horizontal, 20)
-
-                // 3. Capacity
-                VStack(alignment: .leading, spacing: 8) {
-                    sectionLabel("CAPACITY")
-                    capacityCard
-                }
-                .padding(.horizontal, 20)
-
-                // 4. Compounding curves
+            VStack(spacing: 0) {
                 let activeMilestones = milestones.filter { !$0.isExpired && system.compoundingCurves[$0.id] != nil }
-                if !activeMilestones.isEmpty {
-                    VStack(alignment: .leading, spacing: 8) {
-                        sectionLabel("GROWTH")
-                        VStack(spacing: 12) {
-                            ForEach(activeMilestones) { milestone in
-                                if let curve = system.compoundingCurves[milestone.id] {
-                                    compoundingCard(milestone: milestone, curve: curve)
-                                }
+                let hasGrowth = !activeMilestones.isEmpty
+                let hasConnections = (connectionsNarrative != nil)
+                let hasOverview = !system.domains.isEmpty || system.capacity.activeTrackers > 0
+                let hasAnyContent = hasOverview || hasGrowth || hasConnections
+
+                // Page header — serif identity statement + balance ring
+                pageHeader
+                    .padding(.horizontal, HeatmapTheme.pageHorizontalPadding)
+                    .padding(.bottom, 18)
+
+                if hasOverview {
+                    sectionLabel("OVERVIEW")
+                        .padding(.horizontal, HeatmapTheme.pageHorizontalPadding)
+                        .padding(.bottom, 8)
+
+                    VStack(spacing: 10) {
+                        if !system.domains.isEmpty {
+                            domainsCard
+                        }
+                        capacityCard
+                    }
+                    .padding(.horizontal, HeatmapTheme.pageHorizontalPadding)
+                    .padding(.bottom, 24)
+                }
+
+                if hasGrowth {
+                    sectionLabel("GROWTH")
+                        .padding(.horizontal, HeatmapTheme.pageHorizontalPadding)
+                        .padding(.bottom, 8)
+
+                    VStack(spacing: 10) {
+                        ForEach(activeMilestones) { milestone in
+                            if let curve = system.compoundingCurves[milestone.id] {
+                                compoundingCard(milestone: milestone, curve: curve)
                             }
                         }
                     }
-                    .padding(.horizontal, 20)
+                    .padding(.horizontal, HeatmapTheme.pageHorizontalPadding)
+                    .padding(.bottom, 24)
                 }
 
-                // 5. Connections — narrative card
-                if let connections = connectionsNarrative {
+                if hasConnections, let connections = connectionsNarrative {
+                    sectionLabel("PATTERNS")
+                        .padding(.horizontal, HeatmapTheme.pageHorizontalPadding)
+                        .padding(.bottom, 8)
+
                     NarrativeCard(
                         icon: "link.circle.fill",
                         iconColor: HeatmapTheme.accentGreen(for: colorScheme),
@@ -58,38 +65,48 @@ struct SystemView: View {
                         bullets: connections.bullets,
                         accentColor: HeatmapTheme.accentGreen(for: colorScheme)
                     )
-                    .padding(.horizontal, 20)
+                    .padding(.horizontal, HeatmapTheme.pageHorizontalPadding)
+                    .padding(.bottom, 24)
+                }
+
+                if !hasAnyContent {
+                    emptyState
+                        .padding(.horizontal, HeatmapTheme.pageHorizontalPadding)
+                        .padding(.bottom, 24)
                 }
             }
-            .padding(.top, 18)
+            .padding(.top, HeatmapTheme.pageTopPadding)
             .padding(.bottom, 18)
         }
-        .navigationTitle("System")
+        .navigationTitle("")
     }
 
-    // MARK: - Section Label
+    // MARK: - Section label (matches Insights style)
 
     private func sectionLabel(_ title: String) -> some View {
-        Text(title)
-            .font(HeatmapTheme.sectionTitle)
-            .foregroundStyle(.secondary)
-            .tracking(1)
+        HStack {
+            Text(title)
+                .font(.system(size: 11, weight: .semibold))
+                .tracking(1.0)
+                .foregroundStyle(.tertiary)
+            Spacer()
+        }
     }
 
     // MARK: - Page Header (serif identity + balance ring)
 
     private var pageHeader: some View {
         HStack(alignment: .center, spacing: 16) {
-            VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: 4) {
                 Text(behavior.identityStatement)
-                    .font(.system(size: 26, weight: .regular, design: .serif))
+                    .font(HeatmapTheme.pageHeaderFont)
                     .foregroundStyle(.primary)
                     .lineLimit(2)
                     .minimumScaleFactor(0.7)
                     .fixedSize(horizontal: false, vertical: true)
 
                 Text(system.health.message)
-                    .font(.system(size: 12))
+                    .font(.system(size: 13))
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -104,25 +121,32 @@ struct SystemView: View {
         ZStack {
             Circle()
                 .stroke(HeatmapTheme.emptyColor(for: colorScheme), lineWidth: 5)
-                .frame(width: 54, height: 54)
+                .frame(width: 60, height: 60)
             Circle()
                 .trim(from: 0, to: system.health.balanceScore)
                 .stroke(
                     balanceColor,
                     style: StrokeStyle(lineWidth: 5, lineCap: .round)
                 )
-                .frame(width: 54, height: 54)
+                .frame(width: 60, height: 60)
                 .rotationEffect(.degrees(-90))
+                .animation(.easeOut(duration: 0.4), value: system.health.balanceScore)
             VStack(spacing: 0) {
                 Text("\(Int(system.health.balanceScore * 100))")
-                    .font(.system(size: 15, weight: .bold, design: .rounded).monospacedDigit())
+                    .font(.system(size: 17, weight: .bold, design: .rounded).monospacedDigit())
                     .foregroundStyle(.primary)
+                    .contentTransition(.numericText())
+                    .animation(.easeOut(duration: 0.3), value: system.health.balanceScore)
                 Text("balance")
                     .font(.system(size: 8, weight: .medium))
                     .foregroundStyle(.tertiary)
                     .tracking(0.4)
             }
         }
+        .help("System balance — how evenly your activity is spread across domains")
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("System balance, \(Int(system.health.balanceScore * 100)) out of 100")
+        .accessibilityHint("How evenly your activity is spread across domains")
     }
 
     private var balanceColor: Color {
@@ -135,38 +159,64 @@ struct SystemView: View {
     // MARK: - Domains Card
 
     private var domainsCard: some View {
-        VStack(spacing: 8) {
-            ForEach(system.domains.prefix(6)) { domain in
-                HStack(spacing: 10) {
-                    Circle()
-                        .fill(ListColorPalette.color(for: domain.colorIndex))
-                        .frame(width: 7, height: 7)
-                    Text(domain.name)
-                        .font(.system(size: 12, weight: .medium))
-                        .lineLimit(1)
-                        .frame(width: 80, alignment: .leading)
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .firstTextBaseline) {
+                Text("DOMAINS")
+                    .font(HeatmapTheme.cardEyebrowFont)
+                    .tracking(HeatmapTheme.cardEyebrowTracking)
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Text("PAST 30 DAYS")
+                    .font(.system(size: 9, weight: .semibold, design: .monospaced))
+                    .tracking(0.6)
+                    .foregroundStyle(.tertiary)
+            }
 
-                    // Bar
-                    GeometryReader { geo in
-                        RoundedRectangle(cornerRadius: 2)
-                            .fill(ListColorPalette.color(for: domain.colorIndex).opacity(0.7))
-                            .frame(width: max(geo.size.width * (domain.sharePercentage / 100), 4))
-                    }
-                    .frame(height: 8)
-
-                    Text("\(Int(domain.sharePercentage))%")
-                        .font(.system(size: 10, weight: .medium, design: .rounded).monospacedDigit())
-                        .foregroundStyle(.secondary)
-                        .frame(width: 28, alignment: .trailing)
-
-                    // Trend
-                    trendBadge(domain.trendPercentage)
-                        .frame(width: 36, alignment: .trailing)
+            VStack(spacing: 9) {
+                ForEach(system.domains.prefix(6)) { domain in
+                    domainRow(domain)
                 }
             }
         }
-        .padding(14)
-        .background(HeatmapTheme.cardBackground(for: colorScheme), in: RoundedRectangle(cornerRadius: 12))
+        .padding(HeatmapTheme.cardPadding)
+        .background(
+            HeatmapTheme.cardBackground(for: colorScheme),
+            in: RoundedRectangle(cornerRadius: HeatmapTheme.cardRadius)
+        )
+    }
+
+    private func domainRow(_ domain: SystemIntelligence.Domain) -> some View {
+        HStack(spacing: 10) {
+            Circle()
+                .fill(ListColorPalette.color(for: domain.colorIndex))
+                .frame(width: 7, height: 7)
+            Text(domain.name)
+                .font(.system(size: 12, weight: .medium))
+                .lineLimit(1)
+                .frame(width: 96, alignment: .leading)
+
+            // Bar
+            GeometryReader { geo in
+                ZStack(alignment: .leading) {
+                    Capsule()
+                        .fill(HeatmapTheme.emptyColor(for: colorScheme))
+                    Capsule()
+                        .fill(ListColorPalette.color(for: domain.colorIndex).opacity(0.85))
+                        .frame(width: max(geo.size.width * (domain.sharePercentage / 100), 3))
+                        .animation(.easeOut(duration: 0.3), value: domain.sharePercentage)
+                }
+            }
+            .frame(height: 6)
+
+            Text("\(Int(domain.sharePercentage))%")
+                .font(.system(size: 10, weight: .medium, design: .rounded).monospacedDigit())
+                .foregroundStyle(.secondary)
+                .frame(width: 30, alignment: .trailing)
+
+            // Trend
+            trendBadge(domain.trendPercentage)
+                .frame(width: 38, alignment: .trailing)
+        }
     }
 
     @ViewBuilder
@@ -182,66 +232,109 @@ struct SystemView: View {
         } else {
             Text("↓\(Int(abs(pct)))%")
                 .font(.system(size: 9, weight: .medium).monospacedDigit())
-                .foregroundStyle(.orange)
+                .foregroundStyle(HeatmapTheme.accentWarm(for: colorScheme))
         }
     }
 
     // MARK: - Capacity Card
 
     private var capacityCard: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .firstTextBaseline) {
-                HStack(spacing: 12) {
-                    HStack(alignment: .firstTextBaseline, spacing: 3) {
-                        Text("\(system.capacity.activeGoals)")
-                            .font(.system(size: 20, weight: .bold, design: .rounded))
-                        Text(system.capacity.activeGoals == 1 ? "goal" : "goals")
-                            .font(HeatmapTheme.statLabel)
-                            .foregroundStyle(.secondary)
-                    }
-                    HStack(alignment: .firstTextBaseline, spacing: 3) {
-                        Text("\(system.capacity.activeTrackers)")
-                            .font(.system(size: 20, weight: .bold, design: .rounded))
-                        Text(system.capacity.activeTrackers == 1 ? "habit" : "habits")
-                            .font(HeatmapTheme.statLabel)
-                            .foregroundStyle(.secondary)
-                    }
-                    HStack(alignment: .firstTextBaseline, spacing: 3) {
-                        Text(String(format: "%.1f", system.capacity.avgDailyCompletions))
-                            .font(.system(size: 20, weight: .bold, design: .rounded))
-                        Text("/day")
-                            .font(HeatmapTheme.statLabel)
-                            .foregroundStyle(.secondary)
-                    }
-                }
+                Text("CAPACITY")
+                    .font(HeatmapTheme.cardEyebrowFont)
+                    .tracking(HeatmapTheme.cardEyebrowTracking)
+                    .foregroundStyle(.secondary)
                 Spacer()
+                Text(loadLabel.uppercased())
+                    .font(.system(size: 9, weight: .semibold, design: .monospaced))
+                    .tracking(0.6)
+                    .foregroundStyle(loadColor)
             }
 
-            // Load bar
+            // Single interpretive sentence — replaces the old big-number triplet.
+            Text(capacitySentence)
+                .font(.system(size: 14, weight: .medium))
+                .foregroundStyle(.primary)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityLabel(capacitySentence)
+
+            // Load bar with thresholds — kept as a visualization, not a number listing.
             GeometryReader { geo in
                 ZStack(alignment: .leading) {
-                    RoundedRectangle(cornerRadius: 3)
+                    Capsule()
                         .fill(HeatmapTheme.emptyColor(for: colorScheme))
-                    RoundedRectangle(cornerRadius: 3)
+                    Capsule()
                         .fill(loadColor)
-                        .frame(width: geo.size.width * min(system.capacity.loadRatio, 1.3))
+                        .frame(width: geo.size.width * min(system.capacity.loadRatio / 1.3, 1.0))
+                        .animation(.easeOut(duration: 0.3), value: system.capacity.loadRatio)
+
+                    // 100% threshold tick
+                    let oneHundredX = geo.size.width * (1.0 / 1.3)
+                    Rectangle()
+                        .fill(Color.primary.opacity(0.18))
+                        .frame(width: 1, height: 8)
+                        .position(x: oneHundredX, y: 4)
                 }
             }
             .frame(height: 6)
-
-            Text(system.capacity.message)
-                .font(.system(size: 11))
-                .foregroundStyle(.secondary)
+            .accessibilityLabel("Load \(Int((system.capacity.loadRatio * 100).rounded())) percent of your healthy ceiling")
         }
-        .padding(14)
-        .background(HeatmapTheme.cardBackground(for: colorScheme), in: RoundedRectangle(cornerRadius: 12))
+        .padding(HeatmapTheme.cardPadding)
+        .background(
+            HeatmapTheme.cardBackground(for: colorScheme),
+            in: RoundedRectangle(cornerRadius: HeatmapTheme.cardRadius)
+        )
+    }
+
+    /// Sentence form of capacity. Combines load state with the underlying
+    /// counts so the user gets interpretation + concrete shape in one line.
+    private var capacitySentence: String {
+        let goals = system.capacity.activeGoals
+        let habits = system.capacity.activeTrackers
+        let daily = system.capacity.avgDailyCompletions
+
+        let goalsPart: String? = goals > 0
+            ? "\(goals) \(goals == 1 ? "goal" : "goals")"
+            : nil
+        let habitsPart: String? = habits > 0
+            ? "\(habits) \(habits == 1 ? "habit" : "habits")"
+            : nil
+        let dailyPart: String? = daily >= 0.1
+            ? "about \(String(format: "%.1f", daily)) a day"
+            : nil
+
+        let parts = [goalsPart, habitsPart, dailyPart].compactMap { $0 }
+        let shape = parts.isEmpty ? "" : " — \(parts.joined(separator: ", "))."
+
+        switch system.capacity.loadRatio {
+        case ..<0.7:
+            return parts.isEmpty
+                ? "Light load — plenty of room to add."
+                : "Light load\(shape)"
+        case ..<1.0:
+            return "Healthy load\(shape)"
+        case ..<1.3:
+            return "Heavy load\(shape)"
+        default:
+            return "Overloaded\(shape)"
+        }
+    }
+
+    private var loadLabel: String {
+        let r = system.capacity.loadRatio
+        if r <= 0.7 { return "Light load" }
+        if r <= 1.0 { return "Healthy" }
+        if r <= 1.3 { return "Heavy load" }
+        return "Overloaded"
     }
 
     private var loadColor: Color {
         let r = system.capacity.loadRatio
         if r <= 0.7 { return HeatmapTheme.accentGreen(for: colorScheme) }
-        if r <= 1.0 { return HeatmapTheme.accentWarm(for: colorScheme) }
-        return .orange
+        if r <= 1.0 { return HeatmapTheme.accentGreen(for: colorScheme) }
+        if r <= 1.3 { return HeatmapTheme.accentWarm(for: colorScheme) }
+        return HeatmapTheme.accentWarm(for: colorScheme)
     }
 
     // MARK: - Compounding Curve
@@ -254,15 +347,29 @@ struct SystemView: View {
 
     private func compoundingCard(milestone: Milestone, curve: [SystemIntelligence.CurvePoint]) -> some View {
         let maxVal = max(curve.map(\.cumulativeSessions).max() ?? 1, 1)
+        let total = curve.last?.cumulativeSessions ?? 0
+        let weekDelta: Int = {
+            guard curve.count >= 2 else { return 0 }
+            let last = curve.last!.cumulativeSessions
+            let prev = curve[curve.count - 2].cumulativeSessions
+            return last - prev
+        }()
 
         return VStack(alignment: .leading, spacing: 10) {
-            HStack {
+            HStack(alignment: .firstTextBaseline) {
                 Text(milestone.name)
-                    .font(.system(size: 13, weight: .semibold, design: .rounded))
+                    .font(.system(size: 13, weight: .semibold))
                 Spacer()
-                Text("\(curve.last?.cumulativeSessions ?? 0) sessions")
-                    .font(.system(size: 11, weight: .medium, design: .rounded).monospacedDigit())
-                    .foregroundStyle(HeatmapTheme.accentGreen(for: colorScheme))
+                HStack(spacing: 6) {
+                    if weekDelta > 0 {
+                        Text("+\(weekDelta) this wk")
+                            .font(.system(size: 10, weight: .medium, design: .rounded).monospacedDigit())
+                            .foregroundStyle(HeatmapTheme.accentGreen(for: colorScheme))
+                    }
+                    Text("\(total) sessions")
+                        .font(.system(size: 11, weight: .medium, design: .rounded).monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
             }
 
             // Mini curve
@@ -302,25 +409,50 @@ struct SystemView: View {
                     path.addLine(to: CGPoint(x: geo.size.width, y: height))
                     path.closeSubpath()
                 }
-                .fill(HeatmapTheme.accentGreen(for: colorScheme).opacity(0.1))
+                .fill(HeatmapTheme.accentGreen(for: colorScheme).opacity(0.10))
             }
-            .frame(height: 64)
+            .frame(height: 56)
 
             // Date labels
             if let first = curve.first, let last = curve.last {
                 HStack {
                     Text(Self.weekFormatter.string(from: first.weekStart))
-                        .font(.system(size: 9))
+                        .font(.system(size: 9, design: .monospaced))
                         .foregroundStyle(.quaternary)
                     Spacer()
                     Text(Self.weekFormatter.string(from: last.weekStart))
-                        .font(.system(size: 9))
+                        .font(.system(size: 9, design: .monospaced))
                         .foregroundStyle(.quaternary)
                 }
             }
         }
         .padding(14)
-        .background(HeatmapTheme.cardBackground(for: colorScheme), in: RoundedRectangle(cornerRadius: 12))
+        .background(HeatmapTheme.cardBackground(for: colorScheme), in: RoundedRectangle(cornerRadius: HeatmapTheme.cardRadius))
+    }
+
+    // MARK: - Empty state
+
+    private var emptyState: some View {
+        HStack(alignment: .top, spacing: 12) {
+            Image(systemName: "circle.grid.cross")
+                .font(.system(size: 16))
+                .foregroundStyle(HeatmapTheme.accentGreen(for: colorScheme).opacity(0.7))
+                .padding(.top, 2)
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Your system view is just getting started")
+                    .font(.system(size: 13, weight: .medium))
+                Text("Domains, capacity, and growth curves appear once you've logged a few weeks of completions across your reminder lists.")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(14)
+        .background(
+            HeatmapTheme.cardBackground(for: colorScheme),
+            in: RoundedRectangle(cornerRadius: HeatmapTheme.cardRadius)
+        )
     }
 
     // MARK: - Connections (narrative)
@@ -352,7 +484,9 @@ struct SystemView: View {
             bullets.append(
                 NarrativeBullet(
                     icon: signal.trend == .spiking ? "exclamationmark.triangle" : "arrow.down.right",
-                    iconColor: signal.trend == .spiking ? .orange : .blue,
+                    iconColor: signal.trend == .spiking
+                        ? HeatmapTheme.accentWarm(for: colorScheme)
+                        : HeatmapTheme.mutedText(for: colorScheme),
                     text: signal.message
                 )
             )

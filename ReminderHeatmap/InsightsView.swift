@@ -7,89 +7,118 @@ struct InsightsView: View {
     var badges: [Badge] = []
     var rollingDays: [HeatmapDay] = []
     var behavior: BehaviorIntelligence?
+    var currentDayReminders: [CompletedReminder] = []
+    var trackerSummaries: [TrackerSummary] = []
 
     @Environment(\.colorScheme) private var colorScheme
     @State private var selectedList: InsightsData.ListRanking?
+    /// Cached energy-tag correlation. Loaded once on appear, refreshed
+    /// when the store emits a `didChange` notification. Sample-size and
+    /// effect-size gates live inside `EnergyTagInsight.compute`.
+    @State private var energyInsight: EnergyTagInsight = .init(
+        dominantTag: nil, dominantShare: 0, totalDays: 0, isInsufficient: true
+    )
+
+    private var pacingProfile: PacingProfile {
+        PacingProfile.compute(from: rollingDays)
+    }
 
     var body: some View {
         ScrollView {
-            VStack(spacing: 16) {
-                // Weekly digest narrative card
-                if let digest = WeeklyDigest.make(
-                    insights: insights,
-                    rollingDays: rollingDays,
-                    accentGreen: HeatmapTheme.accentGreen(for: colorScheme),
-                    accentWarm: HeatmapTheme.accentWarm(for: colorScheme)
-                ) {
-                    NarrativeCard(
-                        icon: "newspaper.fill",
-                        iconColor: HeatmapTheme.accentGreen(for: colorScheme),
-                        title: "Weekly digest",
-                        subtitle: digest.headline,
-                        bullets: digest.bullets,
-                        accentColor: HeatmapTheme.accentGreen(for: colorScheme)
-                    )
-                    .padding(.horizontal)
+            VStack(spacing: 0) {
+                // Polished pacing surface — Slice 1 + 2
+                let profile = pacingProfile
+                let pacing = profile.pacing(forDate: Date(), currentReminders: currentDayReminders)
+                let week = profile.weekStrip(rollingDays: rollingDays, date: Date())
+                let trend = profile.trend(rollingDays: rollingDays)
+                let strongest = profile.strongestDay()
+                let pattern = PatternInsight.find(in: trackerSummaries)
+
+                let hasPatternsSection = !trend.isInsufficient
+                    || !strongest.isInsufficient
+                    || !pattern.isInsufficient
+                    || !energyInsight.isInsufficient
+
+                let hasSubordinate = !insights.listRankings.isEmpty
+                    || (timeIntelligence?.velocityStats != nil)
+                    || (timeIntelligence?.onTimeStats != nil)
+                    || !badges.isEmpty
+
+                let hasAnyContent = !pacing.isInsufficient
+                    || hasPatternsSection
+                    || hasSubordinate
+
+                // Page header — sentence-led hero, no redundant "TODAY" eyebrow underneath.
+                pageHeader(pacing: pacing, trend: trend, strongest: strongest)
+                    .padding(.horizontal, HeatmapTheme.pageHorizontalPadding)
+                    .padding(.bottom, 18)
+
+                VStack(spacing: 10) {
+                    PacingHeroCard(result: pacing)
+                    WeekStripCard(result: week)
+                }
+                .padding(.horizontal, HeatmapTheme.pageHorizontalPadding)
+                .padding(.bottom, 24)
+
+                // Section: PATTERNS — only when at least one card has data
+                if hasPatternsSection {
+                    sectionLabel("PATTERNS")
+                        .padding(.horizontal, HeatmapTheme.pageHorizontalPadding)
+                        .padding(.bottom, 8)
+
+                    VStack(spacing: 10) {
+                        if !trend.isInsufficient {
+                            TrendSparklineCard(insight: trend)
+                        }
+                        if !strongest.isInsufficient {
+                            StrongestDayCard(insight: strongest)
+                        }
+                        if !pattern.isInsufficient {
+                            PatternThatHoldsCard(insight: pattern)
+                        }
+                        if !energyInsight.isInsufficient {
+                            energyTagCard
+                        }
+                    }
+                    .padding(.horizontal, HeatmapTheme.pageHorizontalPadding)
+                    .padding(.bottom, 24)
                 }
 
-                // Habit DNA card
-                if let dna = HabitDNA.make(
-                    insights: insights,
-                    timeIntelligence: timeIntelligence,
-                    rollingDays: rollingDays
-                ) {
-                    NarrativeCard(
-                        icon: "waveform.path.ecg",
-                        iconColor: .purple,
-                        title: "Your habit DNA",
-                        subtitle: "Peak \(dna.peakHourLabel) · \(dna.consistencyPct)% consistent",
-                        bullets: dna.bullets,
-                        accentColor: .purple
-                    )
-                    .padding(.horizontal)
+                // Section: ACTIVITY — list rankings + reminder timing + achievements
+                if hasSubordinate {
+                    sectionLabel("ACTIVITY")
+                        .padding(.horizontal, HeatmapTheme.pageHorizontalPadding)
+                        .padding(.bottom, 8)
+
+                    VStack(spacing: 10) {
+                        if !insights.listRankings.isEmpty {
+                            listRankingsCard
+                        }
+
+                        if let ti = timeIntelligence,
+                           ti.velocityStats != nil || ti.onTimeStats != nil {
+                            timeIntelligenceSection(ti)
+                        }
+
+                        if !badges.isEmpty {
+                            badgesSection
+                        }
+                    }
+                    .padding(.horizontal, HeatmapTheme.pageHorizontalPadding)
+                    .padding(.bottom, 24)
                 }
 
-                // Nudges at the top
-                nudgesSection
-
-                // Behavior Intelligence
-                if let bi = behavior {
-                    behaviorSection(bi)
-                }
-
-                // Achievements
-                if !badges.isEmpty {
-                    sectionHeader("Achievements")
-                    badgesSection
-                        .padding(.horizontal)
-                }
-
-                // Activity Patterns
-                sectionHeader("Activity Patterns")
-                hourlyChart
-                    .padding(.horizontal)
-
-                weekdayChart
-                    .padding(.horizontal)
-
-                // Trends
-                sectionHeader("Trends")
-                HStack(alignment: .top, spacing: 12) {
-                    weeklyTrendChart
-                    listRankingsCard
-                }
-                .padding(.horizontal)
-
-                // Time Intelligence
-                if let ti = timeIntelligence {
-                    sectionHeader("Time Intelligence")
-                    timeIntelligenceSection(ti)
-                        .padding(.horizontal)
+                // First-run / fully-empty state
+                if !hasAnyContent && pacing.isInsufficient {
+                    emptyState
+                        .padding(.horizontal, HeatmapTheme.pageHorizontalPadding)
+                        .padding(.bottom, 24)
                 }
             }
-            .padding(.vertical)
+            .padding(.top, HeatmapTheme.pageTopPadding)
+            .padding(.bottom, 18)
         }
-        .navigationTitle("Insights")
+        .navigationTitle("")
         .sheet(item: $selectedList) { list in
             ListHeatmapView(
                 listName: list.name,
@@ -99,196 +128,153 @@ struct InsightsView: View {
             )
             .frame(minWidth: 480, minHeight: 420)
         }
+        .onAppear {
+            energyInsight = EnergyTagInsight.compute(from: EnergyTagStore.load())
+        }
+        .onReceive(NotificationCenter.default.publisher(for: EnergyTagStore.didChange)) { _ in
+            energyInsight = EnergyTagInsight.compute(from: EnergyTagStore.load())
+        }
     }
 
-    private func sectionHeader(_ title: String) -> some View {
-        HStack {
-            Text(title.uppercased())
-                .font(HeatmapTheme.sectionTitle)
+    // MARK: - Energy Tag Card
+
+    /// Compact card surfacing the dominant energy state across tagged days.
+    /// Sentence-led, matches the editorial register of the rest of Insights.
+    private var energyTagCard: some View {
+        let pct = Int((energyInsight.dominantShare * 100).rounded())
+        let tagName = energyInsight.dominantTag?.label.lowercased() ?? "—"
+        let emoji = energyInsight.dominantTag?.emoji ?? ""
+        let sentence = "\(emoji) Your tagged days are mostly \(tagName) — \(pct)% of \(energyInsight.totalDays) tagged days."
+
+        return VStack(alignment: .leading, spacing: 6) {
+            Text("ENERGY")
+                .font(HeatmapTheme.cardEyebrowFont)
+                .tracking(HeatmapTheme.cardEyebrowTracking)
                 .foregroundStyle(.secondary)
-                .tracking(1)
-            Spacer()
-        }
-        .padding(.horizontal)
-        .padding(.top, 12)
-    }
-
-    // MARK: - Nudges
-
-    @ViewBuilder
-    private var nudgesSection: some View {
-        VStack(spacing: 8) {
-            if insights.streakAtRisk, streak > 0 {
-                nudgeCard(
-                    icon: "flame.fill",
-                    iconColor: .orange,
-                    text: "Your \(streak)-day streak is at risk — you usually finish tasks by \(hourString(insights.medianCompletionHour ?? 12))"
-                )
-            }
-
-            if let momentum = insights.momentum {
-                if momentum.difference > 0 {
-                    nudgeCard(
-                        icon: "arrow.up.right",
-                        iconColor: HeatmapTheme.accentGreen(for: colorScheme),
-                        text: "Up \(Int(abs(momentum.percentChange)))% vs last week — \(momentum.thisWeek) completions so far"
-                    )
-                } else if momentum.difference < 0 && momentum.lastWeek > 0 {
-                    let needed = momentum.lastWeek - momentum.thisWeek
-                    nudgeCard(
-                        icon: "arrow.down.right",
-                        iconColor: .orange,
-                        text: "\(needed) more to match last week's \(momentum.lastWeek) completions"
-                    )
-                }
-            }
-
-            if let best = insights.bestWeekday, best.average > 0 {
-                nudgeCard(
-                    icon: "calendar.badge.clock",
-                    iconColor: .blue,
-                    text: "\(best.shortName)s are your best day — avg \(String(format: "%.1f", best.average)) completions"
-                )
-            }
-
-            if let peak = insights.peakHourRange {
-                nudgeCard(
-                    icon: "bolt.fill",
-                    iconColor: .yellow,
-                    text: "Peak productivity: \(hourString(peak.startHour))–\(hourString(peak.endHour))"
-                )
-            }
-        }
-        .padding(.horizontal)
-    }
-
-    private func nudgeCard(icon: String, iconColor: Color, text: String) -> some View {
-        HStack(spacing: 10) {
-            Image(systemName: icon)
-                .font(.body)
-                .foregroundStyle(iconColor)
-                .frame(width: 24)
-            Text(text)
-                .font(.callout)
+            Text(sentence)
+                .font(.system(size: 14, weight: .medium))
                 .foregroundStyle(.primary)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityLabel(sentence)
+        }
+        .padding(HeatmapTheme.cardPadding)
+        .background(
+            HeatmapTheme.cardBackground(for: colorScheme),
+            in: RoundedRectangle(cornerRadius: HeatmapTheme.cardRadius)
+        )
+    }
+
+    // MARK: - Page Header (sentence-led hero)
+
+    private func pageHeader(
+        pacing: PacingResult,
+        trend: TrendInsight,
+        strongest: StrongestDayInsight
+    ) -> some View {
+        let sentence = insightsHeroSentence(pacing: pacing, trend: trend, strongest: strongest)
+        return VStack(alignment: .leading, spacing: 4) {
+            Text(sentence)
+                .font(HeatmapTheme.pageHeaderFont)
+                .foregroundStyle(.primary)
+                .lineLimit(3)
+                .minimumScaleFactor(0.7)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityLabel(sentence)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    /// One-sentence interpretation of where the user stands right now.
+    /// Honors the silence rule — falls back to a calm onboarding line when
+    /// there's nothing yet to interpret.
+    private func insightsHeroSentence(
+        pacing: PacingResult,
+        trend: TrendInsight,
+        strongest: StrongestDayInsight
+    ) -> String {
+        // 1. Pacing is the most timely signal — lead with it when available.
+        if !pacing.isInsufficient {
+            let weekday = pacing.weekdayName
+            switch pacing.state {
+            case .strong:
+                return "Strong \(weekday) so far."
+            case .onPace:
+                return "On pace for a typical \(weekday)."
+            case .quiet:
+                return "Quiet start to \(weekday)."
+            case .behind:
+                return "Behind your usual \(weekday) pace."
+            case .insufficient:
+                break
+            }
+        }
+
+        // 2. Streak protection — if pacing isn't ready but a real streak is alive.
+        if streak >= 3 {
+            return "\(streak)-day streak still holding."
+        }
+
+        // 3. Trend momentum — lean on it when the last 4 weeks moved meaningfully.
+        if !trend.isInsufficient {
+            switch trend.direction {
+            case .up where trend.percentChange >= 10:
+                return "Last four weeks are trending up — \(trend.percentChange)%."
+            case .down where abs(trend.percentChange) >= 15:
+                return "Last four weeks have eased off \(abs(trend.percentChange))%."
+            case .steady:
+                if !strongest.isInsufficient {
+                    return "Steady rhythm — \(strongest.name)s carry the week."
+                }
+                return "A steady rhythm is forming."
+            default:
+                break
+            }
+        }
+
+        // 4. Strongest-day fallback when nothing timely fired.
+        if !strongest.isInsufficient {
+            return "\(strongest.name)s carry the week."
+        }
+
+        // 5. Quiet onboarding fallback — patterns aren't ready yet.
+        return "Your patterns are still taking shape."
+    }
+
+    // MARK: - Section label
+
+    private func sectionLabel(_ title: String) -> some View {
+        HStack {
+            Text(title)
+                .font(.system(size: 11, weight: .semibold))
+                .tracking(1.0)
+                .foregroundStyle(.tertiary)
             Spacer()
         }
-        .padding(12)
-        .background(HeatmapTheme.cardBackground(for: colorScheme), in: RoundedRectangle(cornerRadius: 10))
     }
 
-    // MARK: - Hourly Distribution
+    // MARK: - Empty state (no insights yet)
 
-    private var hourlyChart: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("COMPLETION BY HOUR")
-                .font(HeatmapTheme.sectionTitle)
-                .foregroundStyle(.secondary)
-                .tracking(0.5)
-
-            let maxCount = max(insights.hourlyDistribution.max() ?? 1, 1)
-
-            HStack(alignment: .bottom, spacing: 2) {
-                ForEach(0..<24, id: \.self) { hour in
-                    let count = insights.hourlyDistribution[hour]
-                    let height = count > 0 ? max(CGFloat(count) / CGFloat(maxCount), 0.04) : 0.02
-
-                    VStack(spacing: 2) {
-                        RoundedRectangle(cornerRadius: 2)
-                            .fill(count > 0 ? barColor(fraction: CGFloat(count) / CGFloat(maxCount)) : HeatmapTheme.emptyColor(for: colorScheme))
-                            .frame(height: 80 * height)
-
-                        if hour % 4 == 0 {
-                            Text(compactHour(hour))
-                                .font(.system(size: 8))
-                                .foregroundStyle(.tertiary)
-                        } else {
-                            Text("")
-                                .font(.system(size: 8))
-                        }
-                    }
-                    .frame(maxWidth: .infinity)
-                }
+    private var emptyState: some View {
+        HStack(alignment: .top, spacing: 12) {
+            Image(systemName: "chart.line.uptrend.xyaxis")
+                .font(.system(size: 16))
+                .foregroundStyle(HeatmapTheme.accentGreen(for: colorScheme).opacity(0.7))
+                .padding(.top, 2)
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Your patterns will appear here")
+                    .font(.system(size: 13, weight: .medium))
+                Text("Pacing, trends, and your strongest day light up after a couple of weeks of completed reminders.")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
-            .frame(height: 100)
+            Spacer(minLength: 0)
         }
         .padding(14)
-        .background(HeatmapTheme.cardBackground(for: colorScheme), in: RoundedRectangle(cornerRadius: 12))
-    }
-
-    // MARK: - Day of Week
-
-    private var weekdayChart: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("AVERAGE BY DAY")
-                .font(HeatmapTheme.sectionTitle)
-                .foregroundStyle(.secondary)
-                .tracking(0.5)
-
-            let maxAvg = max(insights.weekdayAverages.map(\.average).max() ?? 1, 1)
-
-            HStack(alignment: .bottom, spacing: 6) {
-                ForEach(insights.weekdayAverages) { day in
-                    let fraction = day.average / maxAvg
-                    let height = day.average > 0 ? max(fraction, 0.06) : 0.03
-
-                    VStack(spacing: 4) {
-                        Text(String(format: "%.1f", day.average))
-                            .font(.system(size: 9, weight: .medium).monospacedDigit())
-                            .foregroundStyle(.secondary)
-
-                        RoundedRectangle(cornerRadius: 3)
-                            .fill(day.average > 0 ? barColor(fraction: fraction) : HeatmapTheme.emptyColor(for: colorScheme))
-                            .frame(height: 70 * height)
-
-                        Text(day.shortName)
-                            .font(.system(size: 10, weight: .medium))
-                            .foregroundStyle(.secondary)
-                    }
-                    .frame(maxWidth: .infinity)
-                }
-            }
-            .frame(height: 110)
-        }
-        .padding(14)
-        .background(HeatmapTheme.cardBackground(for: colorScheme), in: RoundedRectangle(cornerRadius: 12))
-    }
-
-    // MARK: - Weekly Trend
-
-    private var weeklyTrendChart: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("WEEKLY TREND")
-                .font(HeatmapTheme.sectionTitle)
-                .foregroundStyle(.secondary)
-                .tracking(0.5)
-
-            let maxCount = max(insights.weeklyTrend.map(\.count).max() ?? 1, 1)
-
-            HStack(alignment: .bottom, spacing: 3) {
-                ForEach(insights.weeklyTrend) { week in
-                    let fraction = CGFloat(week.count) / CGFloat(maxCount)
-                    let height = week.count > 0 ? max(fraction, 0.06) : 0.03
-
-                    RoundedRectangle(cornerRadius: 2)
-                        .fill(week.count > 0 ? barColor(fraction: fraction) : HeatmapTheme.emptyColor(for: colorScheme))
-                        .frame(height: 60 * height)
-                }
-            }
-            .frame(height: 60)
-
-            HStack {
-                Text("12w ago")
-                    .font(.system(size: 8))
-                    .foregroundStyle(.tertiary)
-                Spacer()
-                Text("This week")
-                    .font(.system(size: 8))
-                    .foregroundStyle(.tertiary)
-            }
-        }
-        .padding(14)
-        .background(HeatmapTheme.cardBackground(for: colorScheme), in: RoundedRectangle(cornerRadius: 12))
+        .background(
+            HeatmapTheme.cardBackground(for: colorScheme),
+            in: RoundedRectangle(cornerRadius: HeatmapTheme.cardRadius)
+        )
     }
 
     // MARK: - List Rankings
@@ -296,43 +282,38 @@ struct InsightsView: View {
     private var listRankingsCard: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("TOP LISTS")
-                .font(HeatmapTheme.sectionTitle)
+                .font(HeatmapTheme.cardEyebrowFont)
+                .tracking(HeatmapTheme.cardEyebrowTracking)
                 .foregroundStyle(.secondary)
-                .tracking(0.5)
 
-            if insights.listRankings.isEmpty {
-                Text("No data yet")
-                    .font(.caption)
-                    .foregroundStyle(.tertiary)
-                    .frame(maxWidth: .infinity, minHeight: 60)
-            } else {
-                let visible = Array(insights.listRankings.prefix(5))
-                ForEach(visible) { list in
-                    HStack(spacing: 8) {
-                        Circle()
-                            .fill(ListColorPalette.color(for: list.colorIndex))
-                            .frame(width: 7, height: 7)
-                        Text(list.name)
-                            .font(.callout)
-                            .lineLimit(1)
-                        Spacer()
-                        Text("\(list.count)")
-                            .font(.callout.monospacedDigit().weight(.medium))
-                        Text("\(Int(list.percentage))%")
-                            .font(.caption.monospacedDigit())
-                            .foregroundStyle(.secondary)
-                            .frame(width: 30, alignment: .trailing)
-                        Image(systemName: "chevron.right")
-                            .font(.caption2)
-                            .foregroundStyle(.quaternary)
-                    }
-                    .contentShape(Rectangle())
-                    .onTapGesture { selectedList = list }
+            // Caller (`body`) only renders this card when listRankings is
+            // non-empty, so no inline empty branch is needed here.
+            let visible = Array(insights.listRankings.prefix(5))
+            ForEach(visible) { list in
+                HStack(spacing: 8) {
+                    Circle()
+                        .fill(ListColorPalette.color(for: list.colorIndex))
+                        .frame(width: 7, height: 7)
+                    Text(list.name)
+                        .font(.callout)
+                        .lineLimit(1)
+                    Spacer()
+                    Text("\(list.count)")
+                        .font(.callout.monospacedDigit().weight(.medium))
+                    Text("\(Int(list.percentage))%")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                        .frame(width: 30, alignment: .trailing)
+                    Image(systemName: "chevron.right")
+                        .font(.caption2)
+                        .foregroundStyle(.quaternary)
                 }
+                .contentShape(Rectangle())
+                .onTapGesture { selectedList = list }
             }
         }
         .padding(14)
-        .background(HeatmapTheme.cardBackground(for: colorScheme), in: RoundedRectangle(cornerRadius: 12))
+        .background(HeatmapTheme.cardBackground(for: colorScheme), in: RoundedRectangle(cornerRadius: HeatmapTheme.cardRadius))
     }
 
     // MARK: - Helpers
@@ -347,18 +328,6 @@ struct InsightsView: View {
         }
     }
 
-    private func hourString(_ hour: Int) -> String {
-        let h = hour % 12 == 0 ? 12 : hour % 12
-        let suffix = hour < 12 ? "am" : "pm"
-        return "\(h)\(suffix)"
-    }
-
-    private func compactHour(_ hour: Int) -> String {
-        if hour == 0 { return "12a" }
-        if hour == 12 { return "12p" }
-        return hour < 12 ? "\(hour)a" : "\(hour - 12)p"
-    }
-
     // MARK: - Badges
 
     private static let badgeDateFormatter: DateFormatter = {
@@ -371,9 +340,9 @@ struct InsightsView: View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Text("ACHIEVEMENTS")
-                    .font(HeatmapTheme.sectionTitle)
+                    .font(HeatmapTheme.cardEyebrowFont)
+                    .tracking(HeatmapTheme.cardEyebrowTracking)
                     .foregroundStyle(.secondary)
-                    .tracking(0.5)
                 Spacer()
                 let unlocked = badges.filter(\.isUnlocked).count
                 Text("\(unlocked)/\(badges.count)")
@@ -389,7 +358,7 @@ struct InsightsView: View {
             }
         }
         .padding(14)
-        .background(HeatmapTheme.cardBackground(for: colorScheme), in: RoundedRectangle(cornerRadius: 12))
+        .background(HeatmapTheme.cardBackground(for: colorScheme), in: RoundedRectangle(cornerRadius: HeatmapTheme.cardRadius))
     }
 
     private func badgeCell(_ badge: Badge) -> some View {
@@ -439,10 +408,10 @@ struct InsightsView: View {
 
     private func velocityCard(_ stats: TimeIntelligence.VelocityStats) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("COMPLETION VELOCITY")
-                .font(HeatmapTheme.sectionTitle)
+            Text("HOW QUICKLY YOU CLOSE THE LOOP")
+                .font(HeatmapTheme.cardEyebrowFont)
+                .tracking(HeatmapTheme.cardEyebrowTracking)
                 .foregroundStyle(.secondary)
-                .tracking(0.5)
 
             HStack(spacing: 16) {
                 velocityStat(label: "Median", value: formatDuration(stats.medianHours))
@@ -476,7 +445,7 @@ struct InsightsView: View {
                 .foregroundStyle(.tertiary)
         }
         .padding(14)
-        .background(HeatmapTheme.cardBackground(for: colorScheme), in: RoundedRectangle(cornerRadius: 12))
+        .background(HeatmapTheme.cardBackground(for: colorScheme), in: RoundedRectangle(cornerRadius: HeatmapTheme.cardRadius))
     }
 
     private func velocityStat(label: String, value: String) -> some View {
@@ -492,11 +461,12 @@ struct InsightsView: View {
     }
 
     private func onTimeCard(_ stats: TimeIntelligence.OnTimeStats) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("ON-TIME COMPLETION")
-                .font(HeatmapTheme.sectionTitle)
+        let danger = HeatmapTheme.accentDanger(for: colorScheme)
+        return VStack(alignment: .leading, spacing: 10) {
+            Text("FINISHING ON TIME")
+                .font(HeatmapTheme.cardEyebrowFont)
+                .tracking(HeatmapTheme.cardEyebrowTracking)
                 .foregroundStyle(.secondary)
-                .tracking(0.5)
 
             HStack(spacing: 0) {
                 let tracked = stats.onTimeCount + stats.overdueCount
@@ -506,7 +476,7 @@ struct InsightsView: View {
                 GeometryReader { geo in
                     ZStack(alignment: .leading) {
                         RoundedRectangle(cornerRadius: 4)
-                            .fill(colorScheme == .dark ? Color.red.opacity(0.3) : Color.red.opacity(0.15))
+                            .fill(danger.opacity(colorScheme == .dark ? 0.30 : 0.18))
                         RoundedRectangle(cornerRadius: 4)
                             .fill(HeatmapTheme.accentGreen(for: colorScheme))
                             .frame(width: geo.size.width * onTimeFraction)
@@ -527,7 +497,7 @@ struct InsightsView: View {
                 Spacer()
                 HStack(spacing: 4) {
                     Circle()
-                        .fill(colorScheme == .dark ? Color.red.opacity(0.5) : Color.red.opacity(0.3))
+                        .fill(danger.opacity(colorScheme == .dark ? 0.55 : 0.45))
                         .frame(width: 7, height: 7)
                     Text("\(stats.overdueCount) overdue")
                         .font(.caption)
@@ -544,11 +514,12 @@ struct InsightsView: View {
             if let avgOverdue = stats.averageOverdueDays, avgOverdue > 0 {
                 Text("Avg \(String(format: "%.1f", avgOverdue)) days overdue")
                     .font(.caption2)
-                    .foregroundStyle(.orange)
+                    .foregroundStyle(danger)
             }
         }
-        .padding(14)
-        .background(HeatmapTheme.cardBackground(for: colorScheme), in: RoundedRectangle(cornerRadius: 12))
+        .padding(HeatmapTheme.cardPadding)
+        .background(HeatmapTheme.cardBackground(for: colorScheme),
+                    in: RoundedRectangle(cornerRadius: HeatmapTheme.cardRadius))
     }
 
     private func formatDuration(_ hours: Double) -> String {
@@ -561,43 +532,48 @@ struct InsightsView: View {
         }
     }
 
-    // MARK: - Behavior Intelligence
+}
 
-    private func behaviorSection(_ bi: BehaviorIntelligence) -> some View {
-        let hasContent = bi.keystoneHabit != nil || !bi.correlations.isEmpty || bi.sustainability != nil
-        return Group {
-            if hasContent {
-                sectionHeader("Behavior")
-                VStack(spacing: 8) {
-                    // Keystone habit
-                    if let keystone = bi.keystoneHabit {
-                        nudgeCard(
-                            icon: "key.fill",
-                            iconColor: HeatmapTheme.accentWarm(for: colorScheme),
-                            text: keystone.message
-                        )
-                    }
+// MARK: - Loading Placeholder
 
-                    // Sustainability signal
-                    if let signal = bi.sustainability {
-                        nudgeCard(
-                            icon: signal.trend == .spiking ? "exclamationmark.triangle" : "arrow.down.right",
-                            iconColor: signal.trend == .spiking ? .orange : .blue,
-                            text: signal.message
-                        )
-                    }
+/// Shown while `manager.insights` is still nil — replaces the bare
+/// `ProgressView("Loading insights…")` with a calm, theme-consistent surface
+/// that matches the Insights tab's chrome (page header + a single muted card).
+struct InsightsLoadingPlaceholder: View {
+    @Environment(\.colorScheme) private var colorScheme
 
-                    // Correlations (top 2)
-                    ForEach(bi.correlations.prefix(2)) { corr in
-                        nudgeCard(
-                            icon: "link",
-                            iconColor: HeatmapTheme.accentGreen(for: colorScheme),
-                            text: corr.message
-                        )
-                    }
+    var body: some View {
+        ScrollView {
+            VStack(spacing: 0) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Reading your patterns…")
+                        .font(HeatmapTheme.pageHeaderFont)
+                        .foregroundStyle(.primary)
+                        .accessibilityLabel("Reading your patterns")
                 }
-                .padding(.horizontal)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, HeatmapTheme.pageHorizontalPadding)
+                .padding(.bottom, 18)
+
+                HStack(spacing: 10) {
+                    ProgressView()
+                        .controlSize(.small)
+                    Text("Reading your reminders…")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                    Spacer(minLength: 0)
+                }
+                .padding(HeatmapTheme.cardPadding)
+                .background(
+                    HeatmapTheme.cardBackground(for: colorScheme),
+                    in: RoundedRectangle(cornerRadius: HeatmapTheme.cardRadius)
+                )
+                .padding(.horizontal, HeatmapTheme.pageHorizontalPadding)
+                .accessibilityElement(children: .combine)
+                .accessibilityLabel("Loading insights")
             }
+            .padding(.top, HeatmapTheme.pageTopPadding)
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }

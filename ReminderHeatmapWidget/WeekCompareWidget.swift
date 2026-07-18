@@ -36,7 +36,7 @@ struct WeekCompareTimelineProvider: TimelineProvider {
 
     private func makeEntry() async -> WeekCompareEntry {
         let status = EKEventStore.authorizationStatus(for: .reminder)
-        guard status == .fullAccess || status == .authorized else {
+        guard status == .fullAccess else {
             return WeekCompareEntry(date: .now, thisWeek: Array(repeating: 0, count: 7), lastWeek: Array(repeating: 0, count: 7), isAuthorized: false)
         }
 
