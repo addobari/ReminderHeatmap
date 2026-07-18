@@ -1,32 +1,30 @@
-# Reminder Heatmap
+# Plotted (aka Reminder Heatmap)
 
-A macOS desktop widget that visualizes your completed Apple Reminders as a GitHub-style contribution heatmap. See how productive you've been — at a glance, right on your desktop.
+A macOS menu bar app and widget suite that turns your completed Apple Reminders into a GitHub-style contribution heatmap — plus pacing insights, recurring-habit trackers, milestones, and a weekly review. Distributed under the product name **Plotted**; the repo, bundle IDs, and source keep the original **ReminderHeatmap** name.
 
 ![macOS 14+](https://img.shields.io/badge/macOS-14%2B-blue)
 ![Swift 5.9](https://img.shields.io/badge/Swift-5.9-orange)
 
 ## Features
 
-- **Heatmap Widget** — GitHub-style contribution grid showing the last 3 months of completed reminders, right on your desktop
-- **Companion App** — Full-year heatmap with year switcher, today's completions, streak tracking, and detailed stats
-- **Trackers Tab** — Recurring reminders shown as individual 30-day heatmap cards
-- **Tap any day** — See exactly what you completed and when
-- **Fully local** — All data stays on your Mac. No accounts, no servers, no telemetry.
-
-## Screenshots
-
-| Widget | Companion App |
-|--------|--------------|
-| Two-column heatmap widget with weekly count | Full-year heatmap with stats and today's completions |
+- **Menu bar item** — streak/today count at a glance, plus one-click "quick complete" for today's open habits
+- **Desktop widgets** — Heatmap, Streak, Today, Tracker, and Week-Compare, each refreshing independently via WidgetKit
+- **Home tab** — full-year heatmap with year switcher, today's completions, streak tracking, goals/milestones, and a Weekly Review sheet
+- **Trackers tab** — recurring reminders as individual 30-day heatmap cards with frequency targets
+- **Insights tab** — pacing forecast, trend, strongest day, week strip, and cross-habit pattern cards
+- **System tab** — capacity and domain balance across your lists
+- **Reminders write-back** — mark done/undo, create, and edit reminders from the app, menu bar, or Shortcuts/Siri (not read-only)
+- **Shortcuts & Siri** — log a completion, or ask for today's pacing/progress, via App Intents
+- **Fully local** — all data stays on your Mac. No accounts, no servers, no telemetry. iCloud sync of milestones/preferences is opt-in and off by default (and inert on personal/free developer signing — see `CLAUDE.md`)
 
 ## Install
 
 ### Download
 
 1. Go to [**Releases**](../../releases) and download the latest `.zip`
-2. Unzip and drag **ReminderHeatmap.app** to your Applications folder
+2. Unzip and drag **Plotted.app** to your Applications folder
 3. Open the app — it will ask for Reminders permission
-4. Right-click your desktop → **Edit Widgets** → search "Reminder Heatmap" → add the widget
+4. Right-click your desktop → **Edit Widgets** → search "Plotted" → add any of the five widgets (Plotted, Streak, Habit Trackers, Today's Progress, Weekly Compare)
 
 ### Gatekeeper Notice
 
@@ -51,28 +49,36 @@ xcodebuild -project ReminderHeatmap.xcodeproj -scheme ReminderHeatmap -configura
 
 ## How It Works
 
-- Reads completed reminders via Apple's EventKit framework (read-only access)
-- Widget refreshes every 30 minutes via WidgetKit
-- No App Groups or shared storage — the widget fetches directly from EventKit
+- Talks to Apple Reminders via EventKit — reads completions and, where you take an action, writes back (complete/undo/create/edit)
+- Each widget kind refreshes independently via its own WidgetKit `TimelineProvider`
+- No App Groups or shared storage — the widget extension fetches directly from EventKit under its own bundle ID
 - Completions grouped by calendar day in your local timezone
 
 ## Architecture
 
 ```
-ReminderHeatmap/          # macOS companion app
-  ContentView.swift       # Heatmap tab — year grid, stats, today section
-  TrackersView.swift      # Trackers tab — per-task 30-day heatmaps
-  ReminderManager.swift   # Data management, year switching
-  DayDetailView.swift     # Drill-down for a specific day
+ReminderHeatmap/            # macOS app (WindowGroup + MenuBarExtra)
+  ReminderHeatmapApp.swift  # @main entry point
+  ReminderManager.swift     # EventKit read/write, streaks, refresh
+  ContentView.swift         # Home tab — year grid, stats, today, goals
+  TrackersView.swift        # Trackers tab — per-habit 30-day heatmaps
+  InsightsView.swift        # Insights tab (composes PacingHeroCard, TrendSparklineCard, etc.)
+  SystemView.swift          # System tab — capacity & domain balance
+  DayDetailView.swift       # Drill-down for a specific day
 
-Shared/                   # Shared between app + widget
-  HeatmapData.swift       # EventKit fetch, models, data processing
-  HeatmapGridView.swift   # Reusable heatmap grid component
+Shared/                     # Compiled into both the app and the widget extension
+  HeatmapData.swift         # The only place that talks to EventKit directly
+  PacingIntelligence.swift, BehaviorIntelligence.swift, SystemIntelligence.swift,
+  CalendarIntelligence.swift, InsightsData.swift, Badges.swift  # Derived analytics
+  Milestone.swift, iCloudSync.swift, EnergyTagStore.swift, PlottedAppIntents.swift
+  HeatmapTheme.swift         # Design tokens
 
-ReminderHeatmapWidget/    # WidgetKit extension
-  HeatmapWidgetView.swift # Two-column widget layout
-  TrackerWidgetView.swift  # Tracker widget layout
+ReminderHeatmapWidget/      # WidgetKit extension (separate process & bundle ID)
+  ReminderHeatmapWidget.swift, StreakWidget.swift, TodayWidget.swift,
+  TrackerWidget.swift, WeekCompareWidget.swift   # One TimelineProvider each
 ```
+
+See `CLAUDE.md` for a fuller architecture breakdown and project-specific gotchas.
 
 ## Requirements
 

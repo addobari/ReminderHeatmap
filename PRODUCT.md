@@ -1,14 +1,16 @@
-# Reminder Heatmap — Product Overview
+# Reminder Heatmap (Plotted) — Product Overview
 
-**Version:** 1.0  
+**Version:** 1.4  
 **Platform:** macOS 14+ (Sonoma)  
-**Last updated:** March 2026
+**Last updated:** July 2026
+
+> Distributed under the product name **Plotted**. The repo, Xcode targets, and bundle IDs (`com.addobari.reminderheatmap`) keep the original name. This document was written at v1.0 and has been updated in place as features shipped — treat the version header above as current, not the surrounding prose's original tense.
 
 ---
 
 ## What is it?
 
-Reminder Heatmap is a macOS desktop widget and companion app that turns your completed Apple Reminders into a GitHub-style contribution heatmap. At a glance, you see how productive you've been — no app required.
+Reminder Heatmap (Plotted) is a macOS menu bar app and widget suite that turns your completed Apple Reminders into a GitHub-style contribution heatmap. At a glance, you see how productive you've been — no app required. It has grown from a passive widget into a light habit-tracking system: pacing forecasts, recurring-habit trackers with frequency targets, milestones/goals, a weekly review, and enough write access to Reminders (complete/undo/create/edit) that you rarely need to leave it to act on what you see.
 
 ---
 
@@ -78,6 +80,20 @@ For recurring reminders (detected automatically via `EKReminder.recurrenceRules`
 
 A separate widget showing recurring reminders as compact rows with 30-day mini strips and completion counts.
 
+### Beyond the original heatmap (v1.1–1.4)
+
+Shipped after the v1.0 scope above, in rough order:
+
+- **Menu bar item** — streak/today count always visible, with a "quick complete" list of today's open habits you can check off without opening the app
+- **Insights tab** — a pacing forecast for today, a trend sparkline, strongest-day-of-week, and cross-habit pattern callouts (e.g. "on Gym days you complete 2.6× more tasks")
+- **System tab** — capacity (goals/habits vs. daily load) and domain balance across lists
+- **Milestones/Goals** — longer-running goals linked to specific reminders, with a reflection prompt when they're done
+- **Weekly Review** — a one-sheet recap comparing this week to the last, opened from Home
+- **Two more widgets** — Streak and Week-Compare, alongside the original heatmap and tracker widgets
+- **Reminders write-back** — mark done/undo, create, and edit reminders (this is the biggest privacy-relevant change from v1.0 — see Privacy below)
+- **Shortcuts/Siri + Focus filter** — log a completion or ask for today's pacing/progress via App Intents; a Focus filter can pause the evening nudge notification
+- **iCloud sync scaffold** — opt-in, off by default, syncs milestones/preferences via `NSUbiquitousKeyValueStore`; currently inert because the project signs under a personal Apple Developer team
+
 ---
 
 ## Color Scale
@@ -111,32 +127,36 @@ The widget handles five states — no state shows a blank view:
 ## Architecture
 
 ```
-┌─────────────────────────────────────────────────┐
-│                  macOS System                    │
-│                                                  │
-│  ┌──────────────┐         ┌───────────────────┐ │
-│  │  Companion   │         │  Widget Extension │ │
-│  │     App      │         │  (WidgetKit)      │ │
-│  │              │         │                   │ │
-│  │ ContentView  │         │ HeatmapWidgetView │ │
-│  │ TrackersView │         │ TrackerWidgetView │ │
-│  │ DayDetail    │         │                   │ │
-│  └──────┬───────┘         └────────┬──────────┘ │
-│         │                          │             │
-│         │    ┌──────────────┐      │             │
-│         └───►│   Shared     │◄─────┘             │
-│              │              │                    │
-│              │ HeatmapData  │──► EventKit (read) │
-│              │ HeatmapTheme │                    │
-│              │ Models       │                    │
-│              └──────────────┘                    │
-└─────────────────────────────────────────────────┘
+┌───────────────────────────────────────────────────────┐
+│                     macOS System                        │
+│                                                          │
+│  ┌────────────────┐         ┌─────────────────────────┐ │
+│  │   Main App     │         │   Widget Extension      │ │
+│  │ (WindowGroup +  │         │   (WidgetKit, own       │ │
+│  │  MenuBarExtra) │         │    process + bundle ID) │ │
+│  │                │         │                         │ │
+│  │ ContentView    │         │ ReminderHeatmapWidget    │ │
+│  │ TrackersView   │         │ StreakWidget            │ │
+│  │ InsightsView   │         │ TodayWidget             │ │
+│  │ SystemView     │         │ TrackerWidget           │ │
+│  │ DayDetail      │         │ WeekCompareWidget       │ │
+│  └───────┬────────┘         └───────────┬─────────────┘ │
+│          │                              │                │
+│          │      ┌──────────────┐        │                │
+│          └─────►│    Shared    │◄───────┘                │
+│                 │              │                         │
+│                 │ HeatmapData  │──► EventKit (read/write)│
+│                 │ *Intelligence│                         │
+│                 │ Milestone    │                         │
+│                 │ HeatmapTheme │                         │
+│                 └──────────────┘                         │
+└───────────────────────────────────────────────────────┘
 ```
 
-- **Three targets:** App, Widget Extension, Shared module
-- **No App Groups.** No shared UserDefaults. Widget is fully self-sufficient.
-- **EventKit only.** Read-only access to completed reminders. No data leaves the Mac.
-- **No server.** No accounts. No telemetry. No network calls.
+- **Three targets:** App, Widget Extension, Shared source set (compiled into both, not a framework)
+- **No App Groups.** No shared UserDefaults. The widget extension is fully self-sufficient — it re-checks Reminders authorization and hits EventKit directly under its own bundle ID.
+- **EventKit read *and* write.** The app can mark reminders done/undone and create/edit them; the widgets are read-only. No data leaves the Mac either way.
+- **No server.** No accounts. No telemetry. No required network calls. (Sparkle checks a static `appcast.xml` on GitHub for update availability; iCloud key-value sync of milestones/preferences is opt-in, off by default, and inert unless the build is signed under a paid Apple Developer account.)
 
 ---
 
@@ -177,12 +197,12 @@ Companion App
 
 ## Privacy
 
-- **Read-only** access to Apple Reminders via EventKit
-- **No data leaves the Mac** — everything is processed locally
+- **Read and write** access to Apple Reminders via EventKit — the app can mark reminders done/undone and create/edit them; it never touches anything outside what you interact with
+- **No data leaves the Mac** by default — everything is processed locally
 - **No analytics, telemetry, or tracking**
 - **No accounts or sign-in**
-- **No network requests**
-- App Sandbox enabled
+- **No required network requests** — Sparkle's update check is the only outbound call, and iCloud sync (opt-in, off by default) is the only path that would sync data off-device
+- **App Sandbox is asymmetric on purpose:** the widget extension runs sandboxed; the main app does not (see `CLAUDE.md` for why)
 
 ---
 
